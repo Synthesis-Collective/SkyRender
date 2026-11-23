@@ -13,6 +13,18 @@
 - `GlRenderer.DrawOverlayTranslucentTint(triangles, color, alpha, colorRanges, bool depthTested)`:
   with `depthTested: false` the translucent tint blends over everything drawn, showing through
   whatever is in front as the line pass does. The four-argument overload is unchanged (depth-tested).
+- Distant LOD on a live scene, with no rebuilds:
+  - `GlRenderer.SetLodLoadedCells(IEnumerable<(int X, int Y)> cells)` hides LOD under the loaded
+    cells at draw time (any thread, any frame). LOD built without `LoadedCells` is now uncut and
+    carries each triangle's owner cell; the vertex shaders drop triangles in loaded cells and lower
+    terrain LOD inside the loaded area by 230 model units, as the engine does. LOD built with
+    `LoadedCells` keeps its baked cut, as before.
+  - `GlRenderer.LodVisibleKinds` shows or hides terrain, object, tree and water LOD per frame.
+  - `LiveDistantLod` streams blocks as the camera moves: `Update(eye)` each frame re-selects when
+    the eye has moved, builds new blocks on a worker thread, uploads `MaxUploadsPerFrame` blocks a
+    frame and retires old blocks only once their replacements are resident. `LodStreamPlan` is its
+    GL-free bookkeeping; `DistantLodLoader.ReadSettings` is now public.
+  - The CellDemo's `--live-lod` draws LOD through the draw-time cut.
 
 ## 4.0.0
 
