@@ -10,6 +10,9 @@
   discard below their own `AlphaThreshold`, alpha-blended ones below `blendAlphaCutoff`, so a
   leaf, grass or moss card is tinted only where its leaves are. Call it from `IRenderOverlay.Draw`.
   Instanced grass is not drawn (it returns false).
+- `GlRenderer.DrawOverlayTranslucentTint(triangles, color, alpha, colorRanges, bool depthTested)`:
+  with `depthTested: false` the translucent tint blends over everything drawn, showing through
+  whatever is in front as the line pass does. The four-argument overload is unchanged (depth-tested).
 
 ## 4.0.0
 

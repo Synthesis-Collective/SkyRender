@@ -522,6 +522,15 @@ public class GlRenderer : IDisposable
     /// non-empty, only the listed vertex ranges are drawn, each in its own colour.</summary>
     public void DrawOverlayTranslucentTint(List<float> triangles, Vector3 color, float alpha,
         IReadOnlyList<(int FirstVertex, int VertexCount, Vector3 Color)> colorRanges)
+        => DrawOverlayTranslucentTint(triangles, color, alpha, colorRanges, depthTested: true);
+
+    /// <summary>As <see cref="DrawOverlayTranslucentTint(List{float}, Vector3, float, IReadOnlyList{ValueTuple{int, int, Vector3}})"/>,
+    /// with the depth test chosen by <paramref name="depthTested"/>. When false the triangles blend at
+    /// <paramref name="alpha"/> over everything already drawn, showing through whatever is in front
+    /// as the line pass does (same blend, destination alpha kept at 1, no depth writes). When true it
+    /// is the depth-tested tint.</summary>
+    public void DrawOverlayTranslucentTint(List<float> triangles, Vector3 color, float alpha,
+        IReadOnlyList<(int FirstVertex, int VertexCount, Vector3 Color)> colorRanges, bool depthTested)
     {
         int floats = UploadScaledPosNormal(triangles, ref _overlayTintScratch);
         if (floats == 0) return;
@@ -533,9 +542,16 @@ public class GlRenderer : IDisposable
         GL.BlendFuncSeparate(BlendingFactorSrc.SrcAlpha, BlendingFactorDest.OneMinusSrcAlpha,
             BlendingFactorSrc.Zero, BlendingFactorDest.One);
         GL.DepthMask(false);
-        GL.Enable(EnableCap.DepthTest);
-        GL.Enable(EnableCap.PolygonOffsetFill);
-        GL.PolygonOffset(-1.0f, -2.0f);
+        if (depthTested)
+        {
+            GL.Enable(EnableCap.DepthTest);
+            GL.Enable(EnableCap.PolygonOffsetFill);
+            GL.PolygonOffset(-1.0f, -2.0f);
+        }
+        else
+        {
+            GL.Disable(EnableCap.DepthTest);
+        }
 
         int vertexCount = floats / 6;
         if (colorRanges.Count == 0)

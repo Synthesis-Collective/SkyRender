@@ -38,7 +38,7 @@ public class CutoutTintTests
         (byte[] plain, byte[] tinted, bool drawn) result = default;
         var thread = new Thread(() =>
         {
-            try { result = Run(alphaTest, alphaBlend); }
+            try { result = Run(alphaTest, alphaBlend, mesh => new TintOverlay(mesh)); }
             catch (Exception e) { failure = e; }
         }) { IsBackground = true, Name = "cutout tint test" };
         thread.Start();
@@ -84,10 +84,61 @@ public class CutoutTintTests
         changedRight.Should().BeLessThanOrEqualTo(Size, "no pixel of the transparent half may be tinted");
     }
 
+    /// <summary>
+    /// The depth-test-off translucent fill shows through what is in front of it. A fill quad sits
+    /// behind the card's centre: with the depth test on it shows only through the card's cut-out
+    /// half; with it off it also blends over the card's opaque half. Either way it is translucent
+    /// (the colour behind still contributes) and nothing outside the quad changes.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_translucent_fill_behind_a_card_shows_through_it_only_with_the_depth_test_off(bool depthTested)
+    {
+        Exception? failure = null;
+        (byte[] plain, byte[] tinted, bool drawn) result = default;
+        var thread = new Thread(() =>
+        {
+            try { result = Run(alphaTest: true, alphaBlend: false, _ => new FillOverlay(depthTested)); }
+            catch (Exception e) { failure = e; }
+        }) { IsBackground = true, Name = "translucent fill test" };
+        thread.Start();
+        thread.Join(TimeSpan.FromSeconds(30)).Should().BeTrue("the render should finish within 30 s");
+        if (failure is not null) throw new Exception("The translucent fill render failed.", failure);
+        var (plain, tinted) = (result.plain!, result.tinted!);
+
+        int y = Size / 2, dx = Size / 16;
+        var opaquePlain = Px(plain, Size / 2 - dx, y);
+        var opaqueFill = Px(tinted, Size / 2 - dx, y);
+        var clearPlain = Px(plain, Size / 2 + dx, y);
+        var clearFill = Px(tinted, Size / 2 + dx, y);
+        var outsidePlain = Px(plain, 4, 4);
+        var outsideFill = Px(tinted, 4, 4);
+        _out.WriteLine($"depthTested={depthTested}");
+        _out.WriteLine($"card in front:  {Fmt(opaquePlain)} -> {Fmt(opaqueFill)}");
+        _out.WriteLine($"through cutout: {Fmt(clearPlain)} -> {Fmt(clearFill)}");
+        _out.WriteLine($"outside:        {Fmt(outsidePlain)} -> {Fmt(outsideFill)}");
+
+        // Through the cut-out the fill is visible either way, and translucent: sky red stays well
+        // above what an opaque cyan fill (red 0) would leave.
+        clearFill.Should().NotEqual(clearPlain, "the fill is behind nothing opaque there");
+        ((int)clearFill[0]).Should().BeInRange(40, clearPlain[0] - 20, "a 50% fill keeps about half the colour behind it");
+        outsideFill.Should().Equal(outsidePlain, "nothing outside the fill quad may change");
+
+        if (depthTested)
+            opaqueFill.Should().Equal(opaquePlain, "a depth-tested fill stays hidden behind the card");
+        else
+        {
+            (opaqueFill[1] - opaquePlain[1]).Should().BeGreaterThan(60, "with the depth test off the fill shows through the card");
+            ((int)opaqueFill[0]).Should().BeInRange(40, opaquePlain[0] - 20, "and blends over it at 50%");
+        }
+    }
+
     private static byte[] Px(byte[] rgba, int x, int y) => rgba[((y * Size + x) * 4)..((y * Size + x) * 4 + 3)];
     private static string Fmt(byte[] p) => $"({p[0]},{p[1]},{p[2]})";
 
-    private static (byte[] plain, byte[] tinted, bool drawn) Run(bool alphaTest, bool alphaBlend)
+    private static (byte[] plain, byte[] tinted, bool drawn) Run(bool alphaTest, bool alphaBlend,
+        Func<GlMesh, TestOverlay> makeOverlay)
     {
         GLFWProvider.CheckForMainThread = false;
         using var window = new NativeWindow(new NativeWindowSettings
@@ -148,7 +199,7 @@ public class CutoutTintTests
         }
 
         var plain = Frame();
-        var overlay = new TintOverlay(card);
+        var overlay = makeOverlay(card);
         renderer.Overlays.Add(overlay);
         var tinted = Frame();
 
@@ -160,15 +211,34 @@ public class CutoutTintTests
         return (plain, tinted, overlay.Drawn);
     }
 
-    private sealed class TintOverlay(GlMesh mesh) : IRenderOverlay
+    private abstract class TestOverlay : IRenderOverlay
     {
-        public bool Drawn { get; private set; }
+        public bool Drawn { get; protected set; }
+        public abstract void Draw(GlRenderer renderer, in OverlayContext context);
+    }
 
-        public void Draw(GlRenderer renderer, in OverlayContext context)
+    private sealed class TintOverlay(GlMesh mesh) : TestOverlay
+    {
+        public override void Draw(GlRenderer renderer, in OverlayContext context)
         {
             if (!renderer.BeginOverlaySurfacePass(context, out var state)) return;
             Drawn = renderer.DrawOverlayCutoutTint(mesh, Cyan, 0.6f, context);
             renderer.EndOverlaySurfacePass(state);
+        }
+    }
+
+    /// <summary>A translucent fill quad x,y in [-0.5,0.5] at z=-1, behind the card, facing the camera.</summary>
+    private sealed class FillOverlay(bool depthTested) : TestOverlay
+    {
+        public override void Draw(GlRenderer renderer, in OverlayContext context)
+        {
+            if (!renderer.BeginOverlaySurfacePass(context, out var state)) return;
+            static float[] P(float x, float y) => [x, y, -1f, 0, 0, 1];
+            var tris = new List<float>([.. P(-0.5f, -0.5f), .. P(0.5f, -0.5f), .. P(0.5f, 0.5f),
+                                        .. P(-0.5f, -0.5f), .. P(0.5f, 0.5f), .. P(-0.5f, 0.5f)]);
+            renderer.DrawOverlayTranslucentTint(tris, Cyan, 0.5f, [], depthTested);
+            renderer.EndOverlaySurfacePass(state);
+            Drawn = true;
         }
     }
 }
