@@ -174,4 +174,56 @@ public class SkyTests
         rig.Renderer.RemoveMesh(quad);
         quad.Dispose();
     });
+
+    [Fact]
+    public void Cloud_layers_blend_in_order_scroll_with_time_and_stay_above_the_horizon() => OnGlThread(rig =>
+    {
+        var r = rig.Renderer;
+        var isf = r.ImageSpace;
+        int white = rig.Texture([255, 255, 255, 255]);
+        int stripes = rig.Texture([255, 255, 255, 255, 0, 0, 0, 0], w: 2, h: 1);   // opaque | clear
+        var textures = new Dictionary<string, int> { ["white"] = white, ["stripes"] = stripes };
+        Func<string, int?> load = p => textures.TryGetValue(p, out int t) ? t : null;
+        var red = new SkyCloudLayer("white", new Vector3(1f, 0f, 0f), Alpha: 0.5f);
+        var blue = new SkyCloudLayer("white", new Vector3(0f, 0f, 1f), Alpha: 1f);
+
+        // Looking up 60 degrees: the centre ray is at elevation 60.
+        rig.Camera.Elevation = -60f;
+        r.Sky = new SkySettings { LoadTexture = load, Gradient = Gradient };
+        var bare = rig.Frame();
+        r.Sky = r.Sky with { Clouds = [red] };
+        var oneLayer = rig.Frame();
+        var expected = Bytes(isf?.Apply(Vector3.Lerp(Gradient.At(60f), new Vector3(1f, 0f, 0f), 0.5f))
+                             ?? Vector3.Lerp(Gradient.At(60f), new Vector3(1f, 0f, 0f), 0.5f));
+        _out.WriteLine($"zenith-ish: bare {Fmt(Px(bare, Size / 2, Size / 2))}, red at 0.5 {Fmt(Px(oneLayer, Size / 2, Size / 2))}, expected {Fmt(expected)}");
+        Near(Px(oneLayer, Size / 2, Size / 2), expected, 3, "a half-alpha red layer over the dome");
+
+        r.Sky = r.Sky with { Clouds = [red, blue] };
+        var blueOnTop = Px(rig.Frame(), Size / 2, Size / 2);
+        Near(blueOnTop, Bytes(isf?.Apply(new Vector3(0f, 0f, 1f)) ?? new Vector3(0f, 0f, 1f)), 3, "the later, opaque layer is on top");
+        r.Sky = r.Sky with { Clouds = [blue, red] };
+        Px(rig.Frame(), Size / 2, Size / 2).Should().NotEqual(blueOnTop, "order matters");
+
+        // Scrolling: half a repeat flips the stripes, a whole repeat brings them back.
+        r.Sky = r.Sky with { Clouds = [new SkyCloudLayer("stripes", Vector3.One, 1f, new Vector2(1f, 0f))] };
+        r.SkyTime = 0f;
+        var t0 = Px(rig.Frame(), Size / 2, Size / 2);
+        r.SkyTime = 0.5f;
+        var tHalf = Px(rig.Frame(), Size / 2, Size / 2);
+        r.SkyTime = 1f;
+        var tOne = Px(rig.Frame(), Size / 2, Size / 2);
+        _out.WriteLine($"scroll: t=0 {Fmt(t0)}, t=0.5 {Fmt(tHalf)}, t=1 {Fmt(tOne)}");
+        tHalf.Should().NotEqual(t0, "half a repeat moves the other stripe under the ray");
+        tOne.Should().Equal(t0, "a whole repeat comes back");
+
+        // Below the horizon the clouds draw nothing.
+        rig.Camera.Elevation = 0f;
+        r.SkyTime = 0f;
+        r.Sky = new SkySettings { LoadTexture = load, Gradient = Gradient };
+        var levelBare = rig.Frame();
+        r.Sky = r.Sky with { Clouds = [blue] };
+        var levelClouds = rig.Frame();
+        Px(levelClouds, Size / 2, 2).Should().Equal(Px(levelBare, Size / 2, 2), "no cloud below the horizon");
+        Px(levelClouds, Size / 2, Size - 2).Should().NotEqual(Px(levelBare, Size / 2, Size - 2), "but above it");
+    });
 }

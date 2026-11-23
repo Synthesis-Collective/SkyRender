@@ -36,6 +36,7 @@ public class GlRenderer : IDisposable
     private GlShaderProgram? _cutoutTintShader;
     private GlShaderProgram? _skyShader;
     private GlShaderProgram? _skyCompositeShader;
+    private GlShaderProgram? _skyCloudShader;
     private GlShaderProgram? _shadowShader;
     private int _debugVao;
 
@@ -1264,6 +1265,7 @@ public class GlRenderer : IDisposable
         // Sky (GlRenderer.Sky): the dome pass into the sky buffer, then the composite into the frame.
         _skyShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "sky.frag");
         _skyCompositeShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "sky_composite.frag");
+        _skyCloudShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "sky_cloud.frag");
 
         // Shadow-depth shader — reads position + texcoords (locations 0, 2)
         // from the standard mesh VAO, transforms by u_lightViewProj, and
@@ -2599,8 +2601,34 @@ public class GlRenderer : IDisposable
     // The sun, moons and stars of the base pass (later steps).
     private void SetSkyBodies(SkySettings sky, Matrix4 view) { }
 
-    // The cloud layers, blended over the base pass in the sky buffer (later step).
-    private void DrawSkyClouds(SkySettings sky, Matrix4 view, Matrix4 projection) { }
+    // The cloud layers, in order, each blended over the sky buffer (destination alpha kept at 1).
+    private void DrawSkyClouds(SkySettings sky, Matrix4 view, Matrix4 projection)
+    {
+        if (_skyCloudShader is null || sky.Clouds.Count == 0) return;
+        _skyCloudShader.Use();
+        _skyCloudShader.SetMatrix4("u_view", ref view);
+        _skyCloudShader.SetVector2("u_projScale", 1f / projection.M11, 1f / projection.M22);
+        _skyCloudShader.SetInt("u_cloud", 0);
+        GL.Enable(EnableCap.Blend);
+        GL.BlendFuncSeparate(BlendingFactorSrc.SrcAlpha, BlendingFactorDest.OneMinusSrcAlpha, BlendingFactorSrc.Zero, BlendingFactorDest.One);
+        GL.ActiveTexture(TextureUnit.Texture0);
+        int n = Math.Min(sky.Clouds.Count, SkySettings.MaxCloudLayers);
+        for (int i = 0; i < n; i++)
+        {
+            var layer = sky.Clouds[i];
+            int tex = SkyTexture(sky, layer.TexturePath);
+            if (tex == 0 || layer.Alpha <= 0f) continue;
+            GL.BindTexture(TextureTarget.Texture2D, tex);
+            _skyCloudShader.SetVector3("u_cloudColor", layer.Color.X, layer.Color.Y, layer.Color.Z);
+            _skyCloudShader.SetFloat("u_cloudAlpha", layer.Alpha);
+            _skyCloudShader.SetFloat("u_cloudScale", layer.Scale);
+            // Wrapped to one repeat, so a long-running clock keeps its float precision.
+            float u = layer.Speed.X * SkyTime, v = layer.Speed.Y * SkyTime;
+            _skyCloudShader.SetVector2("u_cloudOffset", u - MathF.Floor(u), v - MathF.Floor(v));
+            GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
+        }
+        GL.Disable(EnableCap.Blend);
+    }
 
     private void DestroyBloomFbos()
     {
@@ -4014,6 +4042,7 @@ public class GlRenderer : IDisposable
             _cutoutTintShader?.Dispose();
             _skyShader?.Dispose();
             _skyCompositeShader?.Dispose();
+            _skyCloudShader?.Dispose();
 
             // The shadow + SSAO shader programs, the default cubemap, the SSAO
             // fullscreen VAO, and the lazily-created shadow / SSAO FBOs were all
@@ -4079,6 +4108,7 @@ public class GlRenderer : IDisposable
         _cutoutTintShader = null;
         _skyShader = null;
         _skyCompositeShader = null;
+        _skyCloudShader = null;
         _skyFbo = -1;
         _skyTex = -1;
         _skyFboSize = (0, 0);
