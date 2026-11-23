@@ -1400,6 +1400,18 @@ public class GlRenderer : IDisposable
         lock (_lodCellsLock) { _lodCells = copy; _lodCellsDirty = true; }
     }
 
+    /// <summary>
+    /// The distant LOD kinds drawn (<see cref="GlMesh.DistantLod"/>): terrain, objects, trees, water.
+    /// A mesh of a kind left out is skipped by every pass, with nothing rebuilt. Settable from any
+    /// thread at any time; it takes effect at the next <see cref="Render"/>. Default: all.
+    /// </summary>
+    public World.LodKinds LodVisibleKinds
+    {
+        get => _lodVisibleKinds;
+        set => _lodVisibleKinds = value;
+    }
+    private volatile World.LodKinds _lodVisibleKinds = World.LodKinds.All;
+
     /// <summary>The cells last passed to <see cref="SetLodLoadedCells"/>.</summary>
     public IReadOnlyList<(int X, int Y)> LodLoadedCells { get { lock (_lodCellsLock) return _lodCells; } }
 
@@ -1501,7 +1513,12 @@ public class GlRenderer : IDisposable
 
         // Host partition hiding (GlMesh.HiddenPartitionSlots) is applied here, on the GL thread,
         // before any pass draws. A no-op for every mesh whose mask did not change.
-        foreach (var mesh in _meshes) mesh.ApplyHiddenPartitionSlots();
+        var lodKinds = LodVisibleKinds;
+        foreach (var mesh in _meshes)
+        {
+            mesh.ApplyHiddenPartitionSlots();
+            mesh.LodKindHidden = mesh.DistantLod is { } kind && (lodKinds & (World.LodKinds)(1 << (int)kind)) == 0;
+        }
         ApplyLodLoadedCells();
 
         EmitGlStateDiagnostic(viewportWidth, viewportHeight);

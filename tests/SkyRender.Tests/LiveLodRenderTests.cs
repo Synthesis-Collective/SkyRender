@@ -50,7 +50,7 @@ public class LiveLodRenderTests
     }
 
     [Fact]
-    public void Loaded_cells_hide_terrain_lod_at_draw_time_and_restore_it_without_a_rebuild()
+    public void Loaded_cells_and_kind_visibility_hide_lod_at_draw_time_without_a_rebuild()
     {
         Exception? failure = null;
         var thread = new Thread(() => { try { Run(); } catch (Exception e) { failure = e; } })
@@ -150,6 +150,15 @@ public class LiveLodRenderTests
         // Unload everything: the frame is the original one, byte for byte.
         renderer.SetLodLoadedCells(Array.Empty<(int, int)>());
         Frame().Should().Equal(full, "clearing the loaded cells restores the whole LOD");
+
+        // Per-kind visibility: hiding terrain LOD hides all of it, showing it again restores the frame.
+        renderer.LodVisibleKinds = LodKinds.All & ~LodKinds.Terrain;
+        var hidden = Frame();
+        Px(hidden, a).Should().Equal(sky, "terrain LOD is switched off");
+        Px(hidden, b).Should().Equal(sky);
+        renderer.LodVisibleKinds = LodKinds.Objects | LodKinds.Trees | LodKinds.Water | LodKinds.Terrain;
+        Frame().Should().Equal(full, "switching terrain LOD back on restores the frame");
+        mesh.IsRendering.Should().BeTrue("the host's own visibility flag is not touched");
 
         // Nothing was rebuilt or re-uploaded: the same mesh, VAO and index count throughout.
         renderer.Meshes.Should().ContainSingle().Which.Should().BeSameAs(mesh);

@@ -56,6 +56,8 @@ public class GlMesh : IDisposable
     public float LodTerrainSink { get; set; }
     /// <summary>Buffer of each vertex's owner cell (two floats), attribute location 12; 0 when none.</summary>
     public int LodCellVbo { get; private set; }
+    /// <summary>Hidden by the renderer's <see cref="GlRenderer.LodVisibleKinds"/>; set by the renderer each frame.</summary>
+    internal bool LodKindHidden { get; set; }
 
     /// <summary>Near-field grass (<see cref="World.GlWorldFactory.CreateGrass"/>): drawn once per
     /// instance in <see cref="InstanceVbo"/> with the engine's grass shading (RENDERING_PIPELINE.md,
@@ -295,7 +297,7 @@ public class GlMesh : IDisposable
     /// <summary>Master visibility gate for all render passes: visible only when
     /// not culled (<see cref="IsRendering"/>) and not hidden by the host
     /// (<see cref="IsHiddenByHost"/>).</summary>
-    public bool ShouldRender => IsRendering && !IsHiddenByHost;
+    public bool ShouldRender => IsRendering && !IsHiddenByHost && !LodKindHidden;
 
     /// <summary>Per-triangle biped slot (30-61, 0 = none) of each triangle's dismember partition,
     /// from <see cref="NifMeshBuilder.BuiltMesh.TrianglePartitionSlots"/>; null for shapes without
