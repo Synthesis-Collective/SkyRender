@@ -33,6 +33,7 @@ public class GlRenderer : IDisposable
     private GlShaderProgram? _shader;
     private GlShaderProgram? _debugShader;
     private GlShaderProgram? _wireframeShader;
+    private GlShaderProgram? _cutoutTintShader;
     private GlShaderProgram? _shadowShader;
     private int _debugVao;
 
@@ -563,6 +564,97 @@ public class GlRenderer : IDisposable
     }
     private float[]? _overlayTintScratch;
 
+    /// <summary>Tints a mesh already in the scene the way <see cref="DrawOverlayTranslucentTint"/>
+    /// tints a triangle list (lit, translucent, depth-tested with a small polygon offset, destination
+    /// alpha kept at 1), but drawn from the mesh's own buffers, placement and billboard turn, and
+    /// with its cut-out applied: the diffuse texture's alpha (times vertex alpha and material alpha,
+    /// as the main pass computes it) is tested per fragment, so a leaf, grass or moss card is tinted
+    /// only where its leaves are and its transparent part is left alone.
+    /// <list type="bullet">
+    /// <item>An alpha-test shape (<see cref="GlMesh.UseAlphaTest"/>) discards below its own
+    /// <see cref="GlMesh.AlphaThreshold"/>, exactly as the main pass does.</item>
+    /// <item>An alpha-blend shape (<see cref="GlMesh.HasAlphaBlend"/>) has no hard edge in the game;
+    /// it discards below <paramref name="blendAlphaCutoff"/> (when it is also alpha-tested, below the
+    /// larger of the two).</item>
+    /// <item>Any other shape, or one with no diffuse texture, is tinted whole.</item>
+    /// </list>
+    /// Single-sided shapes are back-face culled; double-sided ones tint both faces. Valid only inside
+    /// <see cref="IRenderOverlay.Draw"/> (it relies on the scene's depth buffer, as the triangle tint
+    /// does); usable in or outside a surface pass. It uses its own shader, and on return rebinds the
+    /// debug shader and overlay VAO and restores the blend, depth and cull state it found. Returns
+    /// false, drawing nothing, before <see cref="Initialize"/> or for a mesh that is disposed, not
+    /// rendering (<see cref="GlMesh.ShouldRender"/>) or instanced grass (<see cref="GlMesh.IsGrass"/>),
+    /// which this shader does not draw.</summary>
+    /// <param name="mesh">A mesh in <see cref="Meshes"/> (for example a pick result's mesh).</param>
+    /// <param name="color">Tint colour.</param>
+    /// <param name="alpha">Tint opacity, as for <see cref="DrawOverlayTranslucentTint"/>.</param>
+    /// <param name="ctx">The overlay context handed to <see cref="IRenderOverlay.Draw"/>.</param>
+    /// <param name="blendAlphaCutoff">Coverage below which an alpha-blend shape counts as cut out.</param>
+    public bool DrawOverlayCutoutTint(GlMesh mesh, Vector3 color, float alpha, in OverlayContext ctx,
+        float blendAlphaCutoff = 0.5f)
+    {
+        var shader = _cutoutTintShader;
+        if (shader == null || mesh.IsDisposed || !mesh.ShouldRender || mesh.IsGrass || mesh.IndexCount == 0)
+            return false;
+
+        bool sample = (mesh.UseAlphaTest || mesh.HasAlphaBlend) && mesh.DiffuseTexture != 0;
+        float cutoff = mesh.UseAlphaTest
+            ? (mesh.HasAlphaBlend ? Math.Max(mesh.AlphaThreshold, blendAlphaCutoff) : mesh.AlphaThreshold)
+            : blendAlphaCutoff;
+
+        var view = ctx.View;
+        var projection = ctx.Projection;
+        var shared = _frameModel;
+        shader.Use();
+        shader.SetMatrix4("u_view", ref view);
+        shader.SetMatrix4("u_projection", ref projection);
+        shader.SetMatrix4("u_model", ref shared);
+        if (ReferenceEquals(_modelOverriddenOn, shader)) _modelOverriddenOn = null;
+        ApplyMeshModel(shader, mesh, shared);
+        shader.SetInt("texture_diffuse", 0);
+        shader.SetBool("u_sampleTexture", sample);
+        shader.SetBool("u_useVertexAlpha", mesh.HasVertexColors && !mesh.VertexAlphaIsWindWeight);
+        shader.SetFloat("material_alpha", mesh.MaterialAlpha);
+        shader.SetFloat("u_cutoff", cutoff);
+        shader.SetVector3("u_color", color.X, color.Y, color.Z);
+        shader.SetFloat("u_alpha", alpha);
+        if (sample)
+        {
+            GL.ActiveTexture(TextureUnit.Texture0);
+            GL.BindTexture(TextureTarget.Texture2D, mesh.DiffuseTexture);
+        }
+
+        bool blendWas = GL.IsEnabled(EnableCap.Blend);
+        bool depthWas = GL.IsEnabled(EnableCap.DepthTest);
+        bool cullWas = GL.IsEnabled(EnableCap.CullFace);
+        GL.Enable(EnableCap.Blend);
+        GL.BlendFuncSeparate(BlendingFactorSrc.SrcAlpha, BlendingFactorDest.OneMinusSrcAlpha,
+            BlendingFactorSrc.Zero, BlendingFactorDest.One);
+        GL.DepthMask(false);
+        GL.Enable(EnableCap.DepthTest);
+        GL.Enable(EnableCap.PolygonOffsetFill);
+        GL.PolygonOffset(-1.0f, -2.0f);
+        if (mesh.IsDoubleSided) GL.Disable(EnableCap.CullFace);
+        else { GL.Enable(EnableCap.CullFace); GL.CullFace(CullFaceMode.Back); }
+        BeginClipPass(shader);
+
+        GL.BindVertexArray(mesh.Vao);
+        GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount, DrawElementsType.UnsignedInt, 0);
+
+        EndClipPass();
+        GL.Disable(EnableCap.PolygonOffsetFill);
+        if (!depthWas) GL.Disable(EnableCap.DepthTest);
+        GL.DepthMask(true);
+        if (!blendWas) GL.Disable(EnableCap.Blend);
+        if (cullWas) GL.Enable(EnableCap.CullFace); else GL.Disable(EnableCap.CullFace);
+
+        // Hand the overlay passes back their shader and buffers.
+        _debugShader?.Use();
+        GL.BindVertexArray(_debugVao);
+        GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
+        return true;
+    }
+
     /// <summary>Copies a 6-float (position + normal) triangle list into <paramref name="scratch"/> with
     /// positions scaled by ModelScale, and uploads it to the bound debug VBO. Returns the float count,
     /// or 0 (nothing uploaded) when the list holds less than one triangle.</summary>
@@ -970,7 +1062,7 @@ public class GlRenderer : IDisposable
     /// <see cref="EndClipPass"/> MUST write <c>gl_ClipDistance[0]</c> — a shader that
     /// leaves it unwritten while the clip distance is enabled yields an undefined
     /// clip result, not an unclipped one. Currently that means basic.vert,
-    /// wireframe.vert, depth_only.vert and shadow_depth.vert.
+    /// wireframe.vert, depth_only.vert, shadow_depth.vert and overlay_cutout_tint.vert.
     /// </summary>
     private void BeginClipPass(GlShaderProgram shader)
     {
@@ -1143,6 +1235,11 @@ public class GlRenderer : IDisposable
         // Wireframe shader — reads position (location 0) from the standard mesh
         // VAO and draws a flat-colored edge overlay on top of the solid mesh.
         _wireframeShader = GlShaderProgram.Load(shaderDirectory, "wireframe.vert", "wireframe.frag");
+
+        // Cut-out-aware overlay tint: reads position, normal, texcoord and vertex colour from the
+        // standard mesh VAO and discards what the shape's alpha test / blend would cut out (see
+        // DrawOverlayCutoutTint).
+        _cutoutTintShader = GlShaderProgram.Load(shaderDirectory, "overlay_cutout_tint.vert", "overlay_cutout_tint.frag");
 
         // Shadow-depth shader — reads position + texcoords (locations 0, 2)
         // from the standard mesh VAO, transforms by u_lightViewProj, and
@@ -3658,6 +3755,7 @@ public class GlRenderer : IDisposable
             _debugShader?.Dispose();
             _vertexColorShader?.Dispose();
             _wireframeShader?.Dispose();
+            _cutoutTintShader?.Dispose();
 
             // The shadow + SSAO shader programs, the default cubemap, the SSAO
             // fullscreen VAO, and the lazily-created shadow / SSAO FBOs were all
@@ -3715,6 +3813,7 @@ public class GlRenderer : IDisposable
         _debugShader = null;
         _vertexColorShader = null;
         _wireframeShader = null;
+        _cutoutTintShader = null;
         _shadowShader = null;
         _shadowFbo = -1;
         _shadowDepthTex = -1;
