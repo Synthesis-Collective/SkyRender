@@ -263,34 +263,71 @@ public static class GlWorldFactory
         WaterMaterial? lodWater = null)
     {
         var meshes = new List<GlMesh>(data.Parts.Count);
-        int? noise = null, waterNoise = null;
-        bool noiseTried = false, waterNoiseTried = false;
+        var shared = new LodTextureCache(loadTexture, whiteTexture, lodWater);
         foreach (var part in data.Parts)
+            if (CreateLodPart(part, shared) is { } mesh) meshes.Add(mesh);
+        return new GlDistantLod(data, meshes);
+    }
+
+    /// <summary>The textures LOD parts share (terrain noise, LOD water noise), loaded once on first use.</summary>
+    internal sealed class LodTextureCache(Func<string, int?> loadTexture, int whiteTexture, WaterMaterial? lodWater)
+    {
+        private int? _noise, _waterNoise;
+        private bool _noiseTried, _waterNoiseTried;
+        public Func<string, int?> Load => loadTexture;
+        public int White => whiteTexture;
+        public WaterMaterial? LodWater => lodWater;
+        public int? TerrainNoise
         {
-            if (part.Kind == LodKind.Water)
+            get { if (!_noiseTried) { _noise = loadTexture(LodPaths.TerrainNoise); _noiseTried = true; } return _noise; }
+        }
+        public int? WaterNoise
+        {
+            get
             {
-                if (lodWater is null) continue;
-                if (!waterNoiseTried)
+                if (!_waterNoiseTried)
                 {
-                    waterNoise = lodWater.NoiseTexturePath is { Length: > 0 } wp ? loadTexture(wp) : null;
-                    waterNoiseTried = true;
+                    _waterNoise = lodWater?.NoiseTexturePath is { Length: > 0 } wp ? loadTexture(wp) : null;
+                    _waterNoiseTried = true;
                 }
-                var wm = new GlMesh();
-                UploadLodWater(wm, part.Data, lodWater);
-                ApplyLodWaterMaterial(wm, lodWater, whiteTexture, waterNoise);
-                meshes.Add(wm);
-                continue;
+                return _waterNoise;
             }
-            if (part.Kind == LodKind.Terrain && !noiseTried) { noise = loadTexture(LodPaths.TerrainNoise); noiseTried = true; }
-            var mesh = new GlMesh();
+        }
+    }
+
+    // One LOD part as a mesh, as CreateDistantLod draws it; null for water with no LOD water type.
+    internal static GlMesh? CreateLodPart(LodMeshPart part, LodTextureCache t)
+    {
+        GlMesh mesh;
+        if (part.Kind == LodKind.Water)
+        {
+            if (t.LodWater is null) return null;
+            mesh = new GlMesh();
+            UploadLodWater(mesh, part.Data, t.LodWater);
+            ApplyLodWaterMaterial(mesh, t.LodWater, t.White, t.WaterNoise);
+        }
+        else
+        {
+            mesh = new GlMesh();
             UploadLod(mesh, part.Data);
             ApplyLodMaterial(mesh, part,
-                part.DiffusePath is { Length: > 0 } d && loadTexture(d) is { } dh ? dh : whiteTexture,
-                part.NormalPath is { Length: > 0 } np ? loadTexture(np) : null,
-                part.Kind == LodKind.Terrain ? noise : null);
-            meshes.Add(mesh);
+                part.DiffusePath is { Length: > 0 } d && t.Load(d) is { } dh ? dh : t.White,
+                part.NormalPath is { Length: > 0 } np ? t.Load(np) : null,
+                part.Kind == LodKind.Terrain ? t.TerrainNoise : null);
         }
-        return new GlDistantLod(data, meshes);
+        ApplyLodCut(mesh, part);
+        return mesh;
+    }
+
+    /// <summary>For a <see cref="LodMeshPart.LiveCut"/> part: uploads its owner cells and sets how the
+    /// renderer's loaded cells (<see cref="GlRenderer.SetLodLoadedCells"/>) hide it at draw time. A part
+    /// whose cut was baked in when it was built is left uncut. Call after uploading the part's geometry.</summary>
+    public static void ApplyLodCut(GlMesh mesh, LodMeshPart part)
+    {
+        if (part.CellOwners is not { } owners) { mesh.LodCut = LodCutMode.None; return; }
+        mesh.UploadLodCells(owners);
+        mesh.LodCut = part.Kind == LodKind.Terrain ? LodCutMode.Terrain : LodCutMode.ByOwnerCell;
+        mesh.LodTerrainSink = part.Kind == LodKind.Terrain ? part.TerrainSinkDepth : 0f;
     }
 
     /// <inheritdoc cref="CreateDistantLod(DistantLodData, Func{string, int?}, int, WaterMaterial?)"/>

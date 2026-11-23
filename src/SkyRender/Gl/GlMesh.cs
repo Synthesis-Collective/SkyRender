@@ -47,6 +47,16 @@ public class GlMesh : IDisposable
     /// <summary>Terrain LOD only: GL handle of the LOD landscape noise texture (0 = no noise term).</summary>
     public int LodNoiseTexture { get; set; }
 
+    /// <summary>Distant LOD built without a baked cut (<see cref="World.LodMeshPart.LiveCut"/>): how the
+    /// renderer's loaded cells (<see cref="GlRenderer.SetLodLoadedCells"/>) hide it at draw time.
+    /// Needs <see cref="LodCellVbo"/> (<see cref="UploadLodCells"/>); without it the mesh is never cut.</summary>
+    public LodCutMode LodCut { get; set; }
+    /// <summary>Terrain LOD with <see cref="LodCutMode.Terrain"/>: how far (world units) a vertex
+    /// strictly inside the loaded area is lowered (230 model units × the shape's scale).</summary>
+    public float LodTerrainSink { get; set; }
+    /// <summary>Buffer of each vertex's owner cell (two floats), attribute location 12; 0 when none.</summary>
+    public int LodCellVbo { get; private set; }
+
     /// <summary>Near-field grass (<see cref="World.GlWorldFactory.CreateGrass"/>): drawn once per
     /// instance in <see cref="InstanceVbo"/> with the engine's grass shading (RENDERING_PIPELINE.md,
     /// "Grass"). It receives sun shadows but casts none, and it is left out of the depth prepass and
@@ -633,6 +643,22 @@ public class GlMesh : IDisposable
     }
 
     /// <summary>
+    /// Distant LOD only: uploads each vertex's owner cell (<see cref="World.LodMeshPart.CellOwners"/>,
+    /// two floats per vertex) into a buffer on this mesh's VAO, attribute location 12. A triangle
+    /// whose owner cell the renderer has loaded is dropped at draw time. Call after <see cref="Upload"/>.
+    /// </summary>
+    public void UploadLodCells(float[] cells)
+    {
+        if (LodCellVbo == 0) LodCellVbo = GL.GenBuffer();
+        GL.BindVertexArray(Vao);
+        GL.BindBuffer(BufferTarget.ArrayBuffer, LodCellVbo);
+        GL.BufferData(BufferTarget.ArrayBuffer, cells.Length * sizeof(float), cells, BufferUsageHint.StaticDraw);
+        GL.VertexAttribPointer(12, 2, VertexAttribPointerType.Float, false, 2 * sizeof(float), 0);
+        GL.EnableVertexAttribArray(12);
+        GL.BindVertexArray(0);
+    }
+
+    /// <summary>
     /// Grass only: uploads per-instance data (<see cref="World.GrassInstanceData"/>, 16 floats per
     /// instance) into a buffer on this mesh's VAO, as four vec4 attributes at locations 8-11 that
     /// advance once per instance. Call after <see cref="Upload"/>.
@@ -674,7 +700,21 @@ public class GlMesh : IDisposable
             GL.DeleteBuffer(Ebo);
             if (LayerWeightVbo != 0) GL.DeleteBuffer(LayerWeightVbo);
             if (InstanceVbo != 0) GL.DeleteBuffer(InstanceVbo);
+            if (LodCellVbo != 0) GL.DeleteBuffer(LodCellVbo);
             _disposed = true;
         }
     }
+}
+
+/// <summary>How distant LOD is hidden under the renderer's loaded cells at draw time (<see cref="GlMesh.LodCut"/>).</summary>
+public enum LodCutMode
+{
+    /// <summary>Never cut (other meshes, and LOD whose cut was baked in when it was built).</summary>
+    None = 0,
+    /// <summary>Terrain LOD: as the engine's LOD landscape vertex shader, every vertex strictly inside
+    /// the loaded area is lowered by <see cref="GlMesh.LodTerrainSink"/>, and each triangle that lies
+    /// in one loaded cell is dropped.</summary>
+    Terrain = 1,
+    /// <summary>Objects, trees and water: a triangle whose owner cell is loaded is dropped.</summary>
+    ByOwnerCell = 2,
 }

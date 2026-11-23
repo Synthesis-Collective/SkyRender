@@ -14,7 +14,9 @@ public sealed record DistantLodRequest
     public required string Worldspace { get; init; }
     /// <summary>Camera position, Skyrim world units (Z up). Only X and Y pick the blocks.</summary>
     public required Vector3 Eye { get; init; }
-    /// <summary>The cells drawn at full detail; LOD under them is cut away. Null: none.</summary>
+    /// <summary>The cells drawn at full detail; LOD under them is cut away when it is built. Null: the
+    /// LOD is built uncut and hidden at draw time under the renderer's
+    /// <see cref="GlRenderer.SetLodLoadedCells"/> instead, so the set can change without a rebuild.</summary>
     public LoadedCells? LoadedCells { get; init; }
     public LodKinds Kinds { get; init; } = LodKinds.All;
     public LodDistances Distances { get; init; } = new();

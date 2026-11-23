@@ -51,6 +51,8 @@ public class GlRenderer : IDisposable
     private int _pointShadowTex = -1;
     private const int PointShadowSize = 1024;
     private const int PointShadowUnit = 22;
+    // The distant-LOD loaded-cell texture (SetLodLoadedCells), sampled by the vertex shaders.
+    private const int LodCellUnit = 23;
     private const float PointShadowNear = 1f;
     private Matrix4 _lightViewProj = Matrix4.Identity;
 
@@ -1357,7 +1359,98 @@ public class GlRenderer : IDisposable
         // glDrawArrays(TRIANGLES, 0, 3) call to be valid in core profile.
         _ssaoFullscreenVao = GL.GenVertexArray();
 
+        // Distant-LOD loaded-cell cut: the three vertex shaders that draw LOD sample the cell texture.
+        _lodCutAvailable = GL.GetInteger(GetPName.MaxCombinedTextureImageUnits) > LodCellUnit;
+        foreach (var program in new[] { _shader, _shadowShader, _depthOnlyShader })
+        {
+            if (program is null) continue;
+            program.Use();
+            program.SetInt("u_lodCells", LodCellUnit);
+            program.SetInt("u_lodCut", 0);
+        }
+        lock (_lodCellsLock) _lodCellsDirty = true;   // (re)upload the current set on this context
+
         _initialized = true;
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    //  DISTANT LOD: LOADED-CELL CUT AT DRAW TIME
+    // ═══════════════════════════════════════════════════════════════════════
+
+    private int _lodCellTex = -1;
+    private Vector4 _lodCellRect;               // south-west cell xy, size zw (0 size: none loaded)
+    private (int X, int Y)[] _lodCells = [];
+    private bool _lodCellsDirty;
+    private bool _lodCutAvailable;
+    private readonly object _lodCellsLock = new();
+
+    /// <summary>
+    /// The exterior cells drawn at full detail, under which distant LOD built without a baked cut
+    /// (<see cref="World.LodMeshPart.LiveCut"/>, <see cref="GlMesh.LodCut"/>) is hidden at draw time:
+    /// terrain LOD vertices strictly inside the loaded area are lowered by 230 model units, as the
+    /// engine's LOD landscape vertex shader does, and LOD triangles (terrain lying in one cell, object,
+    /// tree and water triangles by their owner cell) in a loaded cell are dropped. Nothing is rebuilt or
+    /// re-uploaded but a one-byte-per-cell texture over the set's bounding box. Callable from any thread
+    /// at any time; it takes effect at the next <see cref="Render"/>. Add a cell's full terrain before
+    /// listing it here, or the area shows a hole for the frames between. Empty: nothing is cut.
+    /// </summary>
+    public void SetLodLoadedCells(IEnumerable<(int X, int Y)> cells)
+    {
+        var copy = new HashSet<(int X, int Y)>(cells).ToArray();
+        lock (_lodCellsLock) { _lodCells = copy; _lodCellsDirty = true; }
+    }
+
+    /// <summary>The cells last passed to <see cref="SetLodLoadedCells"/>.</summary>
+    public IReadOnlyList<(int X, int Y)> LodLoadedCells { get { lock (_lodCellsLock) return _lodCells; } }
+
+    // GL thread, start of Render: upload a changed cell set and bind the texture for the frame.
+    private void ApplyLodLoadedCells()
+    {
+        if (!_lodCutAvailable) return;
+        (int X, int Y)[]? cells = null;
+        lock (_lodCellsLock) if (_lodCellsDirty) { cells = _lodCells; _lodCellsDirty = false; }
+        if (cells is not null)
+        {
+            if (cells.Length == 0) _lodCellRect = Vector4.Zero;
+            else
+            {
+                int x0 = int.MaxValue, y0 = int.MaxValue, x1 = int.MinValue, y1 = int.MinValue;
+                foreach (var (x, y) in cells) { x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y); }
+                int w = x1 - x0 + 1, h = y1 - y0 + 1;
+                var bytes = new byte[w * h];
+                foreach (var (x, y) in cells) bytes[(y - y0) * w + (x - x0)] = 255;
+                if (_lodCellTex == -1)
+                {
+                    _lodCellTex = GL.GenTexture();
+                    GL.BindTexture(TextureTarget.Texture2D, _lodCellTex);
+                    GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+                    GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+                    GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+                    GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+                }
+                GL.BindTexture(TextureTarget.Texture2D, _lodCellTex);
+                GL.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
+                GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.R8, w, h, 0, PixelFormat.Red, PixelType.UnsignedByte, bytes);
+                GL.PixelStore(PixelStoreParameter.UnpackAlignment, 4);
+                _lodCellRect = new Vector4(x0, y0, w, h);
+            }
+        }
+        if (_lodCellTex != -1)
+        {
+            GL.ActiveTexture(TextureUnit.Texture0 + LodCellUnit);
+            GL.BindTexture(TextureTarget.Texture2D, _lodCellTex);
+            GL.ActiveTexture(TextureUnit.Texture0);
+        }
+    }
+
+    // Per draw, in each pass whose vertex shader carries the cut: the mesh's mode, or off.
+    private void SetLodCutUniforms(GlShaderProgram shader, GlMesh mesh)
+    {
+        bool on = _lodCutAvailable && mesh.LodCut != LodCutMode.None && mesh.LodCellVbo != 0 && _lodCellRect.Z > 0;
+        shader.SetInt("u_lodCut", on ? (int)mesh.LodCut : 0);
+        if (!on) return;
+        shader.SetFloat("u_lodSink", mesh.LodTerrainSink);
+        shader.SetVector4("u_lodCellRect", _lodCellRect);
     }
 
     public void AddMesh(GlMesh mesh)
@@ -1409,6 +1502,7 @@ public class GlRenderer : IDisposable
         // Host partition hiding (GlMesh.HiddenPartitionSlots) is applied here, on the GL thread,
         // before any pass draws. A no-op for every mesh whose mask did not change.
         foreach (var mesh in _meshes) mesh.ApplyHiddenPartitionSlots();
+        ApplyLodLoadedCells();
 
         EmitGlStateDiagnostic(viewportWidth, viewportHeight);
         EmitDrawListDiagnostic();
@@ -2272,6 +2366,7 @@ public class GlRenderer : IDisposable
             }
 
             ApplyMeshModel(_shadowShader!, mesh, model);
+            SetLodCutUniforms(_shadowShader!, mesh);
             GL.BindVertexArray(mesh.Vao);
             GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
                 DrawElementsType.UnsignedInt, 0);
@@ -2725,6 +2820,7 @@ public class GlRenderer : IDisposable
             }
 
             ApplyMeshModel(_depthOnlyShader!, mesh, model);
+            SetLodCutUniforms(_depthOnlyShader!, mesh);
             GL.BindVertexArray(mesh.Vao);
             GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
                 DrawElementsType.UnsignedInt, 0);
@@ -3548,6 +3644,7 @@ public class GlRenderer : IDisposable
 
         // Draw
         ApplyMeshModel(_shader!, mesh, _frameModel);
+        SetLodCutUniforms(_shader!, mesh);
         GL.BindVertexArray(mesh.Vao);
         if (mesh.IsGrass && mesh.InstanceVbo != 0)
         {
@@ -3805,6 +3902,7 @@ public class GlRenderer : IDisposable
             // Viewport-sized SSAO / depth-prepass FBOs + the once-created noise tex.
             DestroySsaoFbos();
             if (_ssaoNoiseTex != -1) GL.DeleteTexture(_ssaoNoiseTex);
+            if (_lodCellTex != -1) GL.DeleteTexture(_lodCellTex);
 
             // Viewport-sized bloom FBOs (created lazily by EnsureBloomFbos).
             DestroyBloomFbos();
@@ -3846,6 +3944,7 @@ public class GlRenderer : IDisposable
         _ssaoBlurFbo = -1;
         _ssaoBlurTex = -1;
         _ssaoNoiseTex = -1;
+        _lodCellTex = -1;
         _ssaoFullscreenVao = -1;
         _ssaoFboSize = (0, 0);
         _bloomShader = null;

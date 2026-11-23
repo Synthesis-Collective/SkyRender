@@ -149,7 +149,9 @@ public static class LodPaths
 }
 
 /// <summary>
-/// The exterior cells a host draws at full detail. LOD under them is cut away (<see cref="LodMeshBuilder"/>).
+/// The exterior cells a host draws at full detail. LOD under them is cut away when it is built
+/// (<see cref="LodMeshBuilder"/>); for a set that changes, build without one and use
+/// <see cref="GlRenderer.SetLodLoadedCells"/>.
 /// </summary>
 public sealed class LoadedCells
 {
