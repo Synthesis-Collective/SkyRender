@@ -133,6 +133,7 @@ internal sealed class GlScene : IDisposable
         {
             var glLod = GlWorldFactory.CreateDistantLod(lod, Textures, data.LodWater);
             glLod.AddTo(_renderer);
+            _renderer.SetLodLoadedCells(SceneLoader.LiveLodCut ? data.LoadedCells : Array.Empty<(int, int)>());
             MeshCount += glLod.Meshes.Count;
             yield return "distant LOD";
         }

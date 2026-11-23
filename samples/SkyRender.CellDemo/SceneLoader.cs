@@ -55,6 +55,9 @@ internal sealed class SceneLoader
     /// draw everything at; it is also the camera's far plane while LOD is on.</summary>
     public const float LodReach = 409600f;
 
+    /// <summary>Build distant LOD uncut and hide it at draw time (<c>--live-lod</c>).</summary>
+    public static bool LiveLodCut { get; set; }
+
     public PreparedScene Prepare(CellEntry cell, WorldEntry? world, bool ring, bool lod, int generation,
         Action<string> progress, CancellationToken ct, IEnumerable<(int X, int Y)>? alsoCells = null)
     {
@@ -126,7 +129,7 @@ internal sealed class SceneLoader
             {
                 Worldspace = lodWorld,
                 Eye = eye,
-                LoadedCells = new LoadedCells(data.LoadedCells),
+                LoadedCells = LiveLodCut ? null : new LoadedCells(data.LoadedCells),
                 MaxDistance = LodReach,
             }, _assets.ResolveAssetPath, _assets.Resolver);
             prepared.Mark("LOD");
