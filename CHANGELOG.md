@@ -25,6 +25,13 @@
     frame and retires old blocks only once their replacements are resident. `LodStreamPlan` is its
     GL-free bookkeeping; `DistantLodLoader.ReadSettings` is now public.
   - The CellDemo's `--live-lod` draws LOD through the draw-time cut.
+- `GlRenderer.Sky` (`SkySettings`) draws the sky behind the scene: the dome's gradient by ray elevation,
+  WTHR cloud layers (`SkyCloudLayer`: texture, colour, alpha, scroll speed; up to 32, scrolled by
+  `GlRenderer.SkyTime`), the sun's disc and glare at the key light (`SkySun`), moons (`SkyMoon`, up
+  to 4) and stars by a 0..1 night visibility (`SkyStars`). Textures are game paths loaded through
+  `SkySettings.LoadTexture`. The sky is composed in linear colour and finished by the image space
+  once. `Sky` null (the default) clears to `ClearColor` exactly as before. The CellDemo's `--sky`
+  and `--hour` draw a weather's sky.
 
 ## 4.0.0
 
