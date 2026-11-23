@@ -34,6 +34,8 @@ public class GlRenderer : IDisposable
     private GlShaderProgram? _debugShader;
     private GlShaderProgram? _wireframeShader;
     private GlShaderProgram? _cutoutTintShader;
+    private GlShaderProgram? _skyShader;
+    private GlShaderProgram? _skyCompositeShader;
     private GlShaderProgram? _shadowShader;
     private int _debugVao;
 
@@ -1259,6 +1261,10 @@ public class GlRenderer : IDisposable
         // DrawOverlayCutoutTint).
         _cutoutTintShader = GlShaderProgram.Load(shaderDirectory, "overlay_cutout_tint.vert", "overlay_cutout_tint.frag");
 
+        // Sky (GlRenderer.Sky): the dome pass into the sky buffer, then the composite into the frame.
+        _skyShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "sky.frag");
+        _skyCompositeShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "sky_composite.frag");
+
         // Shadow-depth shader — reads position + texcoords (locations 0, 2)
         // from the standard mesh VAO, transforms by u_lightViewProj, and
         // emits depth-only output (no color attachment on the shadow FBO).
@@ -1606,6 +1612,8 @@ public class GlRenderer : IDisposable
         if (TransparentBackground) GL.ClearColor(0f, 0f, 0f, 0f);
         else GL.ClearColor(clear.X, clear.Y, clear.Z, 1f);
         GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+        if (Sky is { } sky && !TransparentBackground)
+            DrawSky(sky, viewMatPre, projMatPre, viewportWidth, viewportHeight);
 
         _shader.Use();
         _shader.SetBool("u_enableToneMapping", EnableToneMapping);
@@ -2476,6 +2484,124 @@ public class GlRenderer : IDisposable
     /// <summary>Deletes the viewport-sized bloom FBOs + textures, resetting
     /// each handle to -1. Mirrors <see cref="DestroySsaoFbos"/>; shared by the
     /// resize path and Dispose.</summary>
+    // ═══════════════════════════════════════════════════════════════════════
+    //  SKY
+    // ═══════════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// The sky drawn behind the scene: the dome's gradient, cloud layers, sun, moons and stars
+    /// (<see cref="SkySettings"/>). Null (the default): the frame is cleared to <see cref="ClearColor"/>
+    /// exactly as before. The sky is composed in linear colour, then finished by
+    /// <see cref="ImageSpace"/> once, as the engine finishes the whole frame. Not drawn with
+    /// <see cref="TransparentBackground"/>. Set on the GL thread (or between frames).
+    /// </summary>
+    public SkySettings? Sky { get; set; }
+
+    /// <summary>Seconds of sky time: cloud layers scroll by their speed times this. Update it per frame.</summary>
+    public float SkyTime { get; set; }
+
+    private int _skyFbo = -1, _skyTex = -1;
+    private (int W, int H) _skyFboSize;
+    // Textures loaded by path through SkySettings.LoadTexture; owned by that loader, never deleted here.
+    private readonly Dictionary<string, int> _skyTextures = new(StringComparer.OrdinalIgnoreCase);
+
+    private int SkyTexture(SkySettings sky, string? path)
+    {
+        if (string.IsNullOrEmpty(path) || sky.LoadTexture is null) return 0;
+        if (_skyTextures.TryGetValue(path, out int t)) return t;
+        t = sky.LoadTexture(path) ?? 0;
+        _skyTextures[path] = t;
+        return t;
+    }
+
+    private bool EnsureSkyFbo(int width, int height)
+    {
+        if (_skyFboSize == (width, height) && _skyFbo != -1) return true;
+        DestroySkyFbo();
+        _skyTex = GL.GenTexture();
+        GL.BindTexture(TextureTarget.Texture2D, _skyTex);
+        GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgba16f, width, height, 0, PixelFormat.Rgba, PixelType.HalfFloat, IntPtr.Zero);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+        _skyFbo = GL.GenFramebuffer();
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, _skyFbo);
+        GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0, TextureTarget.Texture2D, _skyTex, 0);
+        bool ok = GL.CheckFramebufferStatus(FramebufferTarget.Framebuffer) == FramebufferErrorCode.FramebufferComplete;
+        if (!ok) { DestroySkyFbo(); return false; }
+        _skyFboSize = (width, height);
+        return true;
+    }
+
+    private void DestroySkyFbo()
+    {
+        if (_skyTex != -1) { GL.DeleteTexture(_skyTex); _skyTex = -1; }
+        if (_skyFbo != -1) { GL.DeleteFramebuffer(_skyFbo); _skyFbo = -1; }
+        _skyFboSize = (0, 0);
+    }
+
+    // Composes the sky into the sky buffer and lays it over the cleared frame (depth untouched, so the
+    // scene draws over it). Restores the host framebuffer, viewport-wide.
+    private void DrawSky(SkySettings sky, Matrix4 view, Matrix4 projection, int width, int height)
+    {
+        if (_skyShader is null || _skyCompositeShader is null || _ssaoFullscreenVao == -1) return;
+        int hostFbo = GL.GetInteger(GetPName.DrawFramebufferBinding);
+        bool srgbWas = GL.IsEnabled(EnableCap.FramebufferSrgb);
+        if (!EnsureSkyFbo(width, height)) return;
+        bool depthWas = GL.IsEnabled(EnableCap.DepthTest), cullWas = GL.IsEnabled(EnableCap.CullFace), blendWas = GL.IsEnabled(EnableCap.Blend);
+        GL.Disable(EnableCap.DepthTest);
+        GL.Disable(EnableCap.CullFace);
+        GL.Disable(EnableCap.FramebufferSrgb);
+        GL.DepthMask(false);
+        GL.BindVertexArray(_ssaoFullscreenVao);
+
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, _skyFbo);
+        GL.Viewport(0, 0, width, height);
+        GL.Disable(EnableCap.Blend);
+        _skyShader.Use();
+        _skyShader.SetMatrix4("u_view", ref view);
+        _skyShader.SetVector2("u_projScale", 1f / projection.M11, 1f / projection.M22);
+        var grad = sky.Gradient ?? SkyGradient;
+        var keys = grad?.ShaderKeys ?? Array.Empty<SkyGradientKey>();
+        for (int i = 0; i < keys.Count; i++)
+            _skyShader.SetVector4($"u_skyKeys[{i}]", keys[i].Color.X, keys[i].Color.Y, keys[i].Color.Z, keys[i].ElevationDegrees);
+        _skyShader.SetInt("u_skyKeyCount", keys.Count);
+        _skyShader.SetVector3("u_skyFlat", ClearColor.X, ClearColor.Y, ClearColor.Z);
+        SetSkyBodies(sky, view);
+        GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
+        DrawSkyClouds(sky, view, projection);
+
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, hostFbo);
+        GL.Viewport(0, 0, width, height);
+        GL.Disable(EnableCap.Blend);
+        if (srgbWas) GL.Enable(EnableCap.FramebufferSrgb);
+        _skyCompositeShader.Use();
+        GL.ActiveTexture(TextureUnit.Texture0);
+        GL.BindTexture(TextureTarget.Texture2D, _skyTex);
+        _skyCompositeShader.SetInt("u_sky", 0);
+        _skyCompositeShader.SetBool("u_imageSpaceEnabled", ImageSpace is not null);
+        if (ImageSpace is { } isf)
+        {
+            _skyCompositeShader.SetVector4("u_isParam", isf.ReinhardCoefficient, isf.ExposureRatio, isf.AdaptedLuminance, isf.OutputExponent);
+            _skyCompositeShader.SetVector4("u_isCinematic", isf.Saturation, isf.Brightness, isf.Contrast, 0f);
+            _skyCompositeShader.SetVector4("u_isTint", isf.TintColor.X, isf.TintColor.Y, isf.TintColor.Z, isf.TintAmount);
+        }
+        GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
+
+        GL.BindVertexArray(0);
+        GL.DepthMask(true);
+        if (depthWas) GL.Enable(EnableCap.DepthTest);
+        if (cullWas) GL.Enable(EnableCap.CullFace);
+        if (blendWas) GL.Enable(EnableCap.Blend);
+    }
+
+    // The sun, moons and stars of the base pass (later steps).
+    private void SetSkyBodies(SkySettings sky, Matrix4 view) { }
+
+    // The cloud layers, blended over the base pass in the sky buffer (later step).
+    private void DrawSkyClouds(SkySettings sky, Matrix4 view, Matrix4 projection) { }
+
     private void DestroyBloomFbos()
     {
         if (_bloomSceneTex != -1) { GL.DeleteTexture(_bloomSceneTex); _bloomSceneTex = -1; }
@@ -3886,6 +4012,8 @@ public class GlRenderer : IDisposable
             _vertexColorShader?.Dispose();
             _wireframeShader?.Dispose();
             _cutoutTintShader?.Dispose();
+            _skyShader?.Dispose();
+            _skyCompositeShader?.Dispose();
 
             // The shadow + SSAO shader programs, the default cubemap, the SSAO
             // fullscreen VAO, and the lazily-created shadow / SSAO FBOs were all
@@ -3924,6 +4052,10 @@ public class GlRenderer : IDisposable
             // Viewport-sized bloom FBOs (created lazily by EnsureBloomFbos).
             DestroyBloomFbos();
 
+            // Viewport-sized sky buffer (created lazily by EnsureSkyFbo).
+            if (_skyTex != -1) GL.DeleteTexture(_skyTex);
+            if (_skyFbo != -1) GL.DeleteFramebuffer(_skyFbo);
+
             _disposed = true;
         }
     }
@@ -3945,6 +4077,12 @@ public class GlRenderer : IDisposable
         _vertexColorShader = null;
         _wireframeShader = null;
         _cutoutTintShader = null;
+        _skyShader = null;
+        _skyCompositeShader = null;
+        _skyFbo = -1;
+        _skyTex = -1;
+        _skyFboSize = (0, 0);
+        _skyTextures.Clear();
         _shadowShader = null;
         _shadowFbo = -1;
         _shadowDepthTex = -1;

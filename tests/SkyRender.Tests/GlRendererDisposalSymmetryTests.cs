@@ -62,7 +62,8 @@ public class GlRendererDisposalSymmetryTests
         foreach (var listField in typeof(GlRenderer)
                      .GetFields(BindingFlags.NonPublic | BindingFlags.Instance)
                      .Where(f => f.FieldType.IsGenericType &&
-                                 f.FieldType.GetGenericTypeDefinition() == typeof(List<>)))
+                                 (f.FieldType.GetGenericTypeDefinition() == typeof(List<>) ||
+                                  f.FieldType.GetGenericTypeDefinition() == typeof(Dictionary<,>))))
         {
             listField.SetValue(renderer, Activator.CreateInstance(listField.FieldType));
         }
