@@ -48,7 +48,12 @@ internal sealed class SceneLoader
         _game = game;
         _assets = assets;
         _log = log;
-        _walk = new CellWalk(game, log) { WeatherOverride = StartupOptions.Current.Weather };
+        _walk = new CellWalk(game, log)
+        {
+            WeatherOverride = StartupOptions.Current.Weather,
+            GameHour = StartupOptions.Current.Hour,
+            BuildSky = StartupOptions.Current.Sky,
+        };
     }
 
     /// <summary>Distant LOD reaches about 100 cells, the render distance the game is commonly set to
