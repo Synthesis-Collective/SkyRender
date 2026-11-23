@@ -226,4 +226,46 @@ public class SkyTests
         Px(levelClouds, Size / 2, 2).Should().Equal(Px(levelBare, Size / 2, 2), "no cloud below the horizon");
         Px(levelClouds, Size / 2, Size - 2).Should().NotEqual(Px(levelBare, Size / 2, Size - 2), "but above it");
     });
+
+    [Fact]
+    public void The_sun_stands_at_the_key_light_with_its_glare_and_behind_the_clouds() => OnGlThread(rig =>
+    {
+        var r = rig.Renderer;
+        var isf = r.ImageSpace;
+        Vector3 Finish(Vector3 c) => isf?.Apply(c) ?? c;
+        int white = rig.Texture([255, 255, 255, 255]);
+        Func<string, int?> load = p => p == "white" ? white : null;
+        // Looking 30 degrees up toward -Z; the key light stands there (azimuth 180, elevation 30).
+        rig.Camera.Elevation = -30f;
+        r.SetKeyLight(180f, 30f, 1f, Vector3.One);
+        var sunColor = new Vector3(1f, 0.9f, 0.2f);
+        r.Sky = new SkySettings { LoadTexture = load, Gradient = Gradient };
+        var bare = rig.Frame();
+        r.Sky = r.Sky with { Sun = new SkySun("white", null, sunColor) { DiscSizeDegrees = 8f } };
+        var disc = rig.Frame();
+        int c = Size / 2;
+        // A pixel well off the 8-degree disc (the view is about 24 degrees tall).
+        int off = c + Size / 4;
+        _out.WriteLine($"centre {Fmt(Px(bare, c, c))} -> {Fmt(Px(disc, c, c))}; off the disc {Fmt(Px(disc, c, off))}");
+        Near(Px(disc, c, c), Bytes(Finish(sunColor)), 3, "the disc at the key light's direction");
+        Px(disc, c, off).Should().Equal(Px(bare, c, off), "the disc is 8 degrees wide");
+
+        // The glare is added over the dome, wider than the disc.
+        var glare = new Vector3(0.2f, 0.2f, 0.2f);
+        r.Sky = r.Sky with { Sun = new SkySun(null, "white", glare) { GlareSizeDegrees = 60f } };
+        float el = 30f + rig.RowElevation(off);   // centre column: the pitch and the row angle add
+        Near(Px(rig.Frame(), c, off), Bytes(Finish(Gradient.At(el) + glare)), 3, "the glare adds its colour");
+
+        // An explicit direction overrides the key light: pointing away, nothing shows.
+        r.Sky = r.Sky with { Sun = new SkySun("white", null, sunColor) { Direction = new Vector3(0f, 1f, 1f) } };
+        rig.Frame().Should().Equal(bare, "a sun behind the camera is not drawn");
+
+        // Clouds cover the sun.
+        r.Sky = r.Sky with
+        {
+            Sun = new SkySun("white", null, sunColor),
+            Clouds = [new SkyCloudLayer("white", new Vector3(0f, 0f, 1f))],
+        };
+        Near(Px(rig.Frame(), c, c), Bytes(Finish(new Vector3(0f, 0f, 1f))), 3, "an opaque cloud layer hides the sun");
+    });
 }

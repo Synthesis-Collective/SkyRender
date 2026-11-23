@@ -1,7 +1,7 @@
 #version 330 core
 
 // Sky base pass (GlRenderer.Sky, SkySettings): the dome's gradient by the view ray's elevation,
-// in linear colour into the sky buffer. Clouds are blended over it pass by pass (sky_cloud.frag)
+// then the sun (glare added, disc laid over by its alpha), in linear colour into the sky buffer. Clouds are blended over it pass by pass (sky_cloud.frag)
 // and sky_composite.frag finishes the result into the frame behind the scene.
 //
 // ASCII-only (see GlShaderProgram class remarks for why).
@@ -16,6 +16,29 @@ uniform vec2 u_projScale;     // (1 / P[0][0], 1 / P[1][1])
 uniform vec4 u_skyKeys[MAX_SKY_KEYS];   // (rgb, elevation degrees), sorted
 uniform int u_skyKeyCount;              // 0: flat u_skyFlat
 uniform vec3 u_skyFlat;
+
+// The sun (SkySun): toward it, its colour, and the two textures' angular widths (degrees).
+uniform bool u_sunOn;
+uniform vec3 u_sunDir;
+uniform vec3 u_sunColor;
+uniform vec2 u_sunSizes;          // (disc, glare)
+uniform sampler2D u_sunDisc;      // unit 1
+uniform sampler2D u_sunGlare;     // unit 2
+uniform bool u_sunHasDisc;
+uniform bool u_sunHasGlare;
+
+// A texture centred on direction b, sizeDeg wide, as the ray dir sees it; alpha 0 off it.
+vec4 skyBillboard(sampler2D tex, vec3 dir, vec3 b, float sizeDeg)
+{
+    float d = dot(dir, b);
+    if (d <= 0.0) return vec4(0.0);
+    vec3 right = abs(b.y) < 0.999 ? normalize(cross(b, vec3(0.0, 1.0, 0.0))) : vec3(1.0, 0.0, 0.0);
+    vec3 up = cross(right, b);
+    float halfWidth = tan(radians(sizeDeg * 0.5));
+    vec2 uv = vec2(dot(dir, right), dot(dir, up)) / (d * halfWidth) * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec4(0.0);
+    return texture(tex, vec2(uv.x, 1.0 - uv.y));
+}
 
 vec3 skyRay()
 {
@@ -43,5 +66,15 @@ void main()
 {
     vec3 dir = skyRay();
     vec3 c = skyGradientAt(degrees(asin(clamp(dir.y, -1.0, 1.0))));
+    if (u_sunOn) {
+        if (u_sunHasGlare) {
+            vec4 g = skyBillboard(u_sunGlare, dir, u_sunDir, u_sunSizes.y);
+            c += g.rgb * g.a * u_sunColor;
+        }
+        if (u_sunHasDisc) {
+            vec4 s = skyBillboard(u_sunDisc, dir, u_sunDir, u_sunSizes.x);
+            c = mix(c, s.rgb * u_sunColor, s.a);
+        }
+    }
     FragColor = vec4(c, 1.0);
 }

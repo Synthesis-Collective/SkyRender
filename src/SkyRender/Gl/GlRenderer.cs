@@ -2598,8 +2598,36 @@ public class GlRenderer : IDisposable
         if (blendWas) GL.Enable(EnableCap.Blend);
     }
 
-    // The sun, moons and stars of the base pass (later steps).
-    private void SetSkyBodies(SkySettings sky, Matrix4 view) { }
+    // The sun, moons and stars of the base pass: uniforms and textures (units 1 and up).
+    private void SetSkyBodies(SkySettings sky, Matrix4 view)
+    {
+        var s = _skyShader!;
+        s.SetInt("u_sunDisc", 1);
+        s.SetInt("u_sunGlare", 2);
+        int disc = 0, glare = 0;
+        if (sky.Sun is { } sun)
+        {
+            disc = SkyTexture(sky, sun.DiscTexturePath);
+            glare = SkyTexture(sky, sun.GlareTexturePath);
+            var dir = sun.Direction ?? Lights[1].Direction;
+            dir = dir.LengthSquared > 1e-12f ? dir.Normalized() : Vector3.UnitY;
+            s.SetVector3("u_sunDir", dir.X, dir.Y, dir.Z);
+            s.SetVector3("u_sunColor", sun.Color.X, sun.Color.Y, sun.Color.Z);
+            s.SetVector2("u_sunSizes", sun.DiscSizeDegrees, sun.GlareSizeDegrees);
+        }
+        s.SetBool("u_sunOn", sky.Sun is not null && (disc != 0 || glare != 0));
+        s.SetBool("u_sunHasDisc", disc != 0);
+        s.SetBool("u_sunHasGlare", glare != 0);
+        BindSkyUnit(1, disc);
+        BindSkyUnit(2, glare);
+        GL.ActiveTexture(TextureUnit.Texture0);
+    }
+
+    private static void BindSkyUnit(int unit, int texture)
+    {
+        GL.ActiveTexture(TextureUnit.Texture0 + unit);
+        GL.BindTexture(TextureTarget.Texture2D, texture);
+    }
 
     // The cloud layers, in order, each blended over the sky buffer (destination alpha kept at 1).
     private void DrawSkyClouds(SkySettings sky, Matrix4 view, Matrix4 projection)
