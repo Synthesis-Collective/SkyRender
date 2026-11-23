@@ -37,13 +37,14 @@ public sealed record SkySettings
 /// <summary>
 /// One WTHR cloud layer: its texture, multiplied by <see cref="Color"/> with the texture's alpha times
 /// <see cref="Alpha"/> as coverage, scrolled by <see cref="Speed"/> (texture repeats a second, u and v)
-/// times <see cref="GlRenderer.SkyTime"/>. Drawn as a sheet over the camera (a texture repeat spans
-/// <see cref="Scale"/> world-height units), fading out toward the horizon.
+/// times <see cref="GlRenderer.SkyTime"/>. The texture is a picture of the whole sky, as the game's are
+/// painted: laid on the dome stereographically with the zenith at its centre and the horizon at its
+/// rim (times <see cref="Scale"/>), fading out at the horizon.
 /// </summary>
 public sealed record SkyCloudLayer(string TexturePath, Vector3 Color, float Alpha = 1f, Vector2 Speed = default)
 {
-    /// <summary>Texture repeats per unit of the sheet's projected distance (1: one repeat where the
-    /// ray has travelled as far sideways as up).</summary>
+    /// <summary>Texture spans from the zenith to the horizon, as a multiple of half the texture
+    /// (1: the horizon on the texture's rim, as the game's cloud textures are painted).</summary>
     public float Scale { get; init; } = 1f;
 }
 

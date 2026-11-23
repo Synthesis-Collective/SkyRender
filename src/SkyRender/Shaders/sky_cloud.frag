@@ -1,8 +1,10 @@
 #version 330 core
 
 // One sky cloud layer (SkySettings.Clouds, SkyCloudLayer), blended over the sky buffer: the texture
-// is laid on a sheet over the camera (uv = the ray's sideways travel per unit of height, times the
-// layer's scale), scrolled by speed x time, multiplied by the layer's colour, with the texture's
+// is laid on the dome over the camera as a picture of the whole sky, as the game's cloud textures are
+// painted (SkyrimCloudsUpper*: the zenith at the centre; SkyrimCloudsHorizon*: a band at the rim):
+// mapped stereographically, the zenith at uv (0.5, 0.5) and the horizon at radius 0.5 / scale,
+// scrolled by speed x time, multiplied by the layer's colour, with the texture's
 // alpha x the layer's alpha as coverage, fading out toward the horizon.
 //
 // ASCII-only (see GlShaderProgram class remarks for why).
@@ -23,8 +25,8 @@ void main()
     vec2 ndc = v_uv * 2.0 - 1.0;
     vec3 dir = normalize(transpose(mat3(u_view)) * normalize(vec3(ndc.x * u_projScale.x, ndc.y * u_projScale.y, -1.0)));
     if (dir.y <= 0.0) discard;
-    vec2 uv = dir.xz / max(dir.y, 0.02) * u_cloudScale + u_cloudOffset;
+    vec2 uv = vec2(0.5) + dir.xz / (1.0 + dir.y) * (0.5 * u_cloudScale) + u_cloudOffset;
     vec4 t = texture(u_cloud, uv);
-    float fade = smoothstep(0.0, 0.2, dir.y);
+    float fade = smoothstep(0.0, 0.1, dir.y);
     FragColor = vec4(t.rgb * u_cloudColor, t.a * u_cloudAlpha * fade);
 }
