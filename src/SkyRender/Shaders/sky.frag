@@ -1,7 +1,8 @@
 #version 330 core
 
 // Sky base pass (GlRenderer.Sky, SkySettings): the dome's gradient by the view ray's elevation,
-// then the sun (glare added, disc laid over by its alpha) and the moons (laid over by their alpha),
+// then the stars (added, times the host's visibility), the sun (glare added, disc laid over by its
+// alpha) and the moons (laid over by their alpha),
 // in linear colour into the sky buffer. Clouds are blended over it pass by pass (sky_cloud.frag)
 // and sky_composite.frag finishes the result into the frame behind the scene.
 //
@@ -27,6 +28,12 @@ uniform sampler2D u_sunDisc;      // unit 1
 uniform sampler2D u_sunGlare;     // unit 2
 uniform bool u_sunHasDisc;
 uniform bool u_sunHasGlare;
+
+// Stars (SkyStars): added over the dome above the horizon, times the visibility; unit 7. Mapped
+// stereographically from the nadir (no seam, no pinch at the zenith), tiled.
+uniform float u_starsVisibility;   // 0: none
+uniform float u_starsTiling;
+uniform sampler2D u_stars;
 
 // Moons (SkyMoon, at most SkySettings.MaxMoons): direction, size (degrees), colour; textures on units 3-6.
 uniform int u_moonCount;
@@ -76,6 +83,10 @@ void main()
 {
     vec3 dir = skyRay();
     vec3 c = skyGradientAt(degrees(asin(clamp(dir.y, -1.0, 1.0))));
+    if (u_starsVisibility > 0.0 && dir.y > 0.0) {
+        vec4 st = texture(u_stars, dir.xz / (1.0 + dir.y) * u_starsTiling);
+        c += st.rgb * st.a * u_starsVisibility * smoothstep(0.0, 0.1, dir.y);
+    }
     if (u_sunOn) {
         if (u_sunHasGlare) {
             vec4 g = skyBillboard(u_sunGlare, dir, u_sunDir, u_sunSizes.y);

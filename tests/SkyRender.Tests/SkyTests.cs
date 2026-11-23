@@ -303,4 +303,37 @@ public class SkyTests
         r.Sky = r.Sky with { Clouds = [], Moons = [masser with { AzimuthDegrees = 0f }] };
         rig.Frame().Should().Equal(bare);
     });
+
+    [Fact]
+    public void Stars_show_by_their_visibility_behind_the_sun() => OnGlThread(rig =>
+    {
+        var r = rig.Renderer;
+        var isf = r.ImageSpace;
+        Vector3 Finish(Vector3 c) => isf?.Apply(c) ?? c;
+        int grey = rig.Texture([64, 64, 64, 255]);
+        int white = rig.Texture([255, 255, 255, 255]);
+        var textures = new Dictionary<string, int> { ["stars"] = grey, ["white"] = white };
+        Func<string, int?> load = p => textures.TryGetValue(p, out int t) ? t : null;
+        var night = new SkyGradient([new SkyGradientKey(0f, new Vector3(0.02f, 0.02f, 0.05f))]);
+        rig.Camera.Elevation = -60f;
+        int c = Size / 2;
+        r.Sky = new SkySettings { LoadTexture = load, Gradient = night, Stars = new SkyStars("stars", 0f) };
+        var day = rig.Frame();
+        r.Sky = new SkySettings { LoadTexture = load, Gradient = night };
+        day.Should().Equal(rig.Frame(), "visibility 0 draws no stars");
+
+        float g = 64f / 255f;
+        foreach (float v in new[] { 0.5f, 1f })
+        {
+            r.Sky = new SkySettings { LoadTexture = load, Gradient = night, Stars = new SkyStars("stars", v) };
+            var lit = Px(rig.Frame(), c, c);
+            _out.WriteLine($"stars at {v}: {Fmt(lit)}");
+            Near(lit, Bytes(Finish(night.At(60f) + new Vector3(g * v))), 3, $"stars added at visibility {v}");
+        }
+
+        // The sun's disc covers them.
+        r.SetKeyLight(180f, 60f, 1f, Vector3.One);
+        r.Sky = r.Sky with { Sun = new SkySun("white", null, new Vector3(1f, 0.5f, 0f)) };
+        Near(Px(rig.Frame(), c, c), Bytes(Finish(new Vector3(1f, 0.5f, 0f))), 3, "the sun is over the stars");
+    });
 }

@@ -2635,6 +2635,12 @@ public class GlRenderer : IDisposable
             moons++;
         }
         s.SetInt("u_moonCount", moons);
+
+        int stars = sky.Stars is { Visibility: > 0f } st ? SkyTexture(sky, st.TexturePath) : 0;
+        s.SetFloat("u_starsVisibility", stars != 0 ? Math.Clamp(sky.Stars!.Visibility, 0f, 1f) : 0f);
+        s.SetFloat("u_starsTiling", sky.Stars?.Tiling ?? 1f);
+        s.SetInt("u_stars", 7);
+        BindSkyUnit(7, stars);
         GL.ActiveTexture(TextureUnit.Texture0);
     }
 
