@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `GlRenderer.DrawOverlayCutoutTint(GlMesh mesh, Vector3 color, float alpha, in OverlayContext ctx,
+  float blendAlphaCutoff = 0.5f)` tints a mesh already in the scene with the same depth-tested,
+  translucent look as `DrawOverlayTranslucentTint`, but honours its cut-out: alpha-tested shapes
+  discard below their own `AlphaThreshold`, alpha-blended ones below `blendAlphaCutoff`, so a
+  leaf, grass or moss card is tinted only where its leaves are. Call it from `IRenderOverlay.Draw`.
+  Instanced grass is not drawn (it returns false).
+
 ## 4.0.0
 
 NIFs are now read with ousnius's managed **Nifly** package instead of niflysharp (SWIG bindings
