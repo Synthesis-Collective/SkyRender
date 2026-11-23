@@ -2620,6 +2620,21 @@ public class GlRenderer : IDisposable
         s.SetBool("u_sunHasGlare", glare != 0);
         BindSkyUnit(1, disc);
         BindSkyUnit(2, glare);
+
+        int moons = 0;
+        foreach (var moon in sky.Moons)
+        {
+            if (moons == SkySettings.MaxMoons) break;
+            int tex = SkyTexture(sky, moon.TexturePath);
+            if (tex == 0) continue;
+            var d = DirectionFromAzEl(moon.AzimuthDegrees, moon.ElevationDegrees);
+            s.SetVector4($"u_moonDirSize[{moons}]", d.X, d.Y, d.Z, moon.SizeDegrees);
+            s.SetVector3($"u_moonColor[{moons}]", moon.Color.X, moon.Color.Y, moon.Color.Z);
+            s.SetInt($"u_moon{moons}", 3 + moons);
+            BindSkyUnit(3 + moons, tex);
+            moons++;
+        }
+        s.SetInt("u_moonCount", moons);
         GL.ActiveTexture(TextureUnit.Texture0);
     }
 

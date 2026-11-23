@@ -1,7 +1,8 @@
 #version 330 core
 
 // Sky base pass (GlRenderer.Sky, SkySettings): the dome's gradient by the view ray's elevation,
-// then the sun (glare added, disc laid over by its alpha), in linear colour into the sky buffer. Clouds are blended over it pass by pass (sky_cloud.frag)
+// then the sun (glare added, disc laid over by its alpha) and the moons (laid over by their alpha),
+// in linear colour into the sky buffer. Clouds are blended over it pass by pass (sky_cloud.frag)
 // and sky_composite.frag finishes the result into the frame behind the scene.
 //
 // ASCII-only (see GlShaderProgram class remarks for why).
@@ -26,6 +27,15 @@ uniform sampler2D u_sunDisc;      // unit 1
 uniform sampler2D u_sunGlare;     // unit 2
 uniform bool u_sunHasDisc;
 uniform bool u_sunHasGlare;
+
+// Moons (SkyMoon, at most SkySettings.MaxMoons): direction, size (degrees), colour; textures on units 3-6.
+uniform int u_moonCount;
+uniform vec4 u_moonDirSize[4];   // (toward the moon, size degrees)
+uniform vec3 u_moonColor[4];
+uniform sampler2D u_moon0;
+uniform sampler2D u_moon1;
+uniform sampler2D u_moon2;
+uniform sampler2D u_moon3;
 
 // A texture centred on direction b, sizeDeg wide, as the ray dir sees it; alpha 0 off it.
 vec4 skyBillboard(sampler2D tex, vec3 dir, vec3 b, float sizeDeg)
@@ -75,6 +85,17 @@ void main()
             vec4 s = skyBillboard(u_sunDisc, dir, u_sunDir, u_sunSizes.x);
             c = mix(c, s.rgb * u_sunColor, s.a);
         }
+    }
+    // Moons over the sun, in order (GLSL 3.30 indexes samplers only by constants).
+    for (int i = 0; i < 4; i++) {
+        if (i >= u_moonCount) break;
+        vec3 md = u_moonDirSize[i].xyz;
+        float ms = u_moonDirSize[i].w;
+        vec4 m = i == 0 ? skyBillboard(u_moon0, dir, md, ms)
+               : i == 1 ? skyBillboard(u_moon1, dir, md, ms)
+               : i == 2 ? skyBillboard(u_moon2, dir, md, ms)
+               :          skyBillboard(u_moon3, dir, md, ms);
+        c = mix(c, m.rgb * u_moonColor[i], m.a);
     }
     FragColor = vec4(c, 1.0);
 }

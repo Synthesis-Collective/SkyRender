@@ -23,13 +23,15 @@ public sealed record SkySettings
     public IReadOnlyList<SkyCloudLayer> Clouds { get; init; } = [];
     /// <summary>The sun (CLMT sun and glare textures). Null: no sun.</summary>
     public SkySun? Sun { get; init; }
-    /// <summary>Masser, Secunda, ... drawn over the sun and under the clouds.</summary>
+    /// <summary>Masser, Secunda, ... drawn over the sun and under the clouds; at most <see cref="MaxMoons"/>.</summary>
     public IReadOnlyList<SkyMoon> Moons { get; init; } = [];
     /// <summary>The night sky's stars. Null: none.</summary>
     public SkyStars? Stars { get; init; }
 
     /// <summary>The most cloud layers drawn (the engine's WTHR limit).</summary>
     public const int MaxCloudLayers = 32;
+    /// <summary>The most moons drawn.</summary>
+    public const int MaxMoons = 4;
 }
 
 /// <summary>

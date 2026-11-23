@@ -268,4 +268,39 @@ public class SkyTests
         };
         Near(Px(rig.Frame(), c, c), Bytes(Finish(new Vector3(0f, 0f, 1f))), 3, "an opaque cloud layer hides the sun");
     });
+
+    [Fact]
+    public void Moons_stand_at_their_direction_over_the_sun_and_under_the_clouds() => OnGlThread(rig =>
+    {
+        var r = rig.Renderer;
+        var isf = r.ImageSpace;
+        Vector3 Finish(Vector3 c) => isf?.Apply(c) ?? c;
+        int white = rig.Texture([255, 255, 255, 255]);
+        int half = rig.Texture([255, 255, 255, 128]);
+        var textures = new Dictionary<string, int> { ["white"] = white, ["half"] = half };
+        Func<string, int?> load = p => textures.TryGetValue(p, out int t) ? t : null;
+        rig.Camera.Elevation = -30f;   // looking 30 degrees up toward -Z: azimuth 180, elevation 30
+        int c = Size / 2, off = c + Size / 4;
+        r.Sky = new SkySettings { LoadTexture = load, Gradient = Gradient };
+        var bare = rig.Frame();
+
+        var masser = new SkyMoon("white", 180f, 30f, 8f) { Color = new Vector3(0.9f, 0.5f, 0.4f) };
+        r.Sky = r.Sky with { Moons = [masser] };
+        var moon = rig.Frame();
+        _out.WriteLine($"moon centre {Fmt(Px(moon, c, c))}, off {Fmt(Px(moon, c, off))}");
+        Near(Px(moon, c, c), Bytes(Finish(masser.Color)), 3, "the moon at its azimuth and elevation");
+        Px(moon, c, off).Should().Equal(Px(bare, c, off), "the moon is 8 degrees wide");
+
+        // Over the sun, by its alpha: a half-alpha moon shows the sun through it.
+        var sunColor = new Vector3(1f, 1f, 0f);
+        r.Sky = r.Sky with { Sun = new SkySun("white", null, sunColor) { Direction = new Vector3(0f, 0.5f, -0.8660254f) },
+                             Moons = [new SkyMoon("half", 180f, 30f, 8f)] };
+        Near(Px(rig.Frame(), c, c), Bytes(Finish(Vector3.Lerp(sunColor, Vector3.One, 128f / 255f))), 3, "a moon over the sun");
+
+        // Clouds cover it; a moon behind the camera is not drawn.
+        r.Sky = r.Sky with { Sun = null, Moons = [masser], Clouds = [new SkyCloudLayer("white", new Vector3(0f, 0f, 1f))] };
+        Near(Px(rig.Frame(), c, c), Bytes(Finish(new Vector3(0f, 0f, 1f))), 3, "clouds over the moon");
+        r.Sky = r.Sky with { Clouds = [], Moons = [masser with { AzimuthDegrees = 0f }] };
+        rig.Frame().Should().Equal(bare);
+    });
 }
