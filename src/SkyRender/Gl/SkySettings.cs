@@ -28,6 +28,12 @@ public sealed record SkySettings
     /// <summary>The night sky's stars. Null: none.</summary>
     public SkyStars? Stars { get; init; }
 
+    /// <summary>Degrees above the horizon over which every cloud layer's alpha rises smoothly from 0, so
+    /// the clouds thin into the horizon haze with no edge. The vanilla <c>meshes\sky\clouds.nif</c> cloud
+    /// cards' vertex alpha is 0 at their low edges (the lowest about 4 degrees up) and their coverage
+    /// builds from about 10 degrees.</summary>
+    public float CloudHorizonFadeDegrees { get; init; } = 15f;
+
     /// <summary>The most cloud layers drawn (the engine's WTHR limit).</summary>
     public const int MaxCloudLayers = 32;
     /// <summary>The most moons drawn.</summary>
@@ -50,7 +56,9 @@ public sealed record SkyCloudLayer(string TexturePath, Vector3 Color, float Alph
 
 /// <summary>
 /// The sun: a disc and a glare texture (CLMT FNAM / GNAM), both centred on the sun's direction and
-/// drawn behind the clouds. The disc is laid over the sky by its alpha; the glare is added. Sizes are
+/// drawn behind the clouds. The base game's texture archives hold files named <c>sun.dds</c> and
+/// <c>sunglare.dds</c>; whether the engine falls back to a default disc or glare for a climate that
+/// names no sun texture, and which, is not established here. The disc is laid over the sky by its alpha; the glare is added. Sizes are
 /// the textures' angular widths in degrees.
 /// </summary>
 public sealed record SkySun(string? DiscTexturePath, string? GlareTexturePath, Vector3 Color)

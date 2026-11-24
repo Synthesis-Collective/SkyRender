@@ -2658,6 +2658,7 @@ public class GlRenderer : IDisposable
         _skyCloudShader.SetMatrix4("u_view", ref view);
         _skyCloudShader.SetVector2("u_projScale", 1f / projection.M11, 1f / projection.M22);
         _skyCloudShader.SetInt("u_cloud", 0);
+        _skyCloudShader.SetFloat("u_cloudHorizonFade", MathF.Sin(MathHelper.DegreesToRadians(Math.Clamp(sky.CloudHorizonFadeDegrees, 0.01f, 90f))));
         GL.Enable(EnableCap.Blend);
         GL.BlendFuncSeparate(BlendingFactorSrc.SrcAlpha, BlendingFactorDest.OneMinusSrcAlpha, BlendingFactorSrc.Zero, BlendingFactorDest.One);
         GL.ActiveTexture(TextureUnit.Texture0);

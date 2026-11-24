@@ -32,6 +32,8 @@
   `SkySettings.LoadTexture`. The sky is composed in linear colour and finished by the image space
   once. `Sky` null (the default) clears to `ClearColor` exactly as before. The CellDemo's `--sky`
   and `--hour` draw a weather's sky.
+  Cloud layers fade smoothly to nothing at the horizon over `SkySettings.CloudHorizonFadeDegrees`
+  (default 15), as the vanilla cloud cards' vertex alpha does.
 
 ## 4.0.0
 

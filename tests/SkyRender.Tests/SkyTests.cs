@@ -336,4 +336,37 @@ public class SkyTests
         r.Sky = r.Sky with { Sun = new SkySun("white", null, new Vector3(1f, 0.5f, 0f)) };
         Near(Px(rig.Frame(), c, c), Bytes(Finish(new Vector3(1f, 0.5f, 0f))), 3, "the sun is over the stars");
     });
+
+    [Fact]
+    public void Clouds_fade_smoothly_to_nothing_at_the_horizon() => OnGlThread(rig =>
+    {
+        var r = rig.Renderer;
+        r.ImageSpace = null;
+        r.EnableToneMapping = false;
+        int white = rig.Texture([255, 255, 255, 255]);
+        var flat = new SkyGradient([new SkyGradientKey(0f, new Vector3(0f, 0f, 0f))]);
+        // An opaque white layer over a black sky: each pixel's red is the layer's coverage there.
+        r.Sky = new SkySettings
+        {
+            LoadTexture = p => white, Gradient = flat, CloudHorizonFadeDegrees = 15f,
+            Clouds = [new SkyCloudLayer("white", Vector3.One)],
+        };
+        rig.Camera.Elevation = -10f;   // rows span about 0..20 degrees above the horizon
+        var img = rig.Frame();
+        float previous = -1f;
+        int c = Size / 2;
+        for (int y = 0; y < Size; y++)
+        {
+            float el = 10f + rig.RowElevation(y);
+            float coverage = Px(img, c, y)[0] / 255f;
+            if (el <= 0f) { coverage.Should().Be(0f, "nothing at or below the horizon"); continue; }
+            float t = Math.Clamp(MathF.Sin(MathHelper.DegreesToRadians(el)) / MathF.Sin(MathHelper.DegreesToRadians(15f)), 0f, 1f);
+            float expected = t * t * (3f - 2f * t);
+            coverage.Should().BeApproximately(expected, 0.02f, $"smoothstep coverage at {el:F1} degrees");
+            coverage.Should().BeGreaterThanOrEqualTo(previous - 0.005f, "coverage only grows with elevation");
+            if (previous >= 0f) (coverage - previous).Should().BeLessThan(0.08f, "no hard edge between neighbouring rows");
+            previous = coverage;
+        }
+        _out.WriteLine($"coverage at the top row: {previous:F3}");
+    });
 }
