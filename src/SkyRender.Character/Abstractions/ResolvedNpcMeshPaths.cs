@@ -190,6 +190,33 @@ public sealed class ResolvedNpcMeshPaths
             HideHeadShapeNames = HideHeadShapeNames,
         };
 
+    /// <summary>Returns a copy with <see cref="WornHairSlotTintRgb"/> replaced — what
+    /// <see cref="VM_CharacterViewer.SetWornHairSlotTint"/> keeps as the scene's inputs after
+    /// recoloring worn wigs in place, so later override applies and the software fallback see the
+    /// tint the screen shows.</summary>
+    public ResolvedNpcMeshPaths WithWornHairSlotTintRgb((float R, float G, float B)? wornHairSlotTintRgb) =>
+        new()
+        {
+            BodyMeshPath = BodyMeshPath,
+            HandsMeshPath = HandsMeshPath,
+            FeetMeshPath = FeetMeshPath,
+            HeadMeshPath = HeadMeshPath,
+            HairMeshPath = HairMeshPath,
+            TailMeshPath = TailMeshPath,
+            Gender = Gender,
+            SkeletonPath = SkeletonPath,
+            ResolutionChains = ResolutionChains,
+            TxstTextures = TxstTextures,
+            FaceTintPath = FaceTintPath,
+            TextureLightingColor = TextureLightingColor,
+            NpcWeight = NpcWeight,
+            NpcBaseHeight = NpcBaseHeight,
+            HairColorRgb = HairColorRgb,
+            WornHairSlotTintRgb = wornHairSlotTintRgb,
+            EyeShapeNames = EyeShapeNames,
+            HideHeadShapeNames = HideHeadShapeNames,
+        };
+
     /// <summary>Returns a copy with <see cref="EyeShapeNames"/> replaced — the
     /// companion to <see cref="WithHeadMeshPath"/> for head-part preview flows
     /// whose override NIF bakes shapes for head parts OTHER than the NPC

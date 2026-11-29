@@ -262,6 +262,7 @@ public partial class VM_CharacterViewer
             {
                 Renderer.RemoveMesh(mesh);
                 _textureApplyInfoByMesh.Remove(mesh);
+                _wornHairSlotTintShapes.Remove(mesh);
                 mesh.Dispose();
             }
         });
@@ -327,6 +328,7 @@ public partial class VM_CharacterViewer
         {
             Renderer.RemoveMesh(mesh);
             _textureApplyInfoByMesh.Remove(mesh);
+            _wornHairSlotTintShapes.Remove(mesh);
             mesh.Dispose();
         }
         _guestMeshes.Clear();

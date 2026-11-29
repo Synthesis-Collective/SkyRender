@@ -108,6 +108,11 @@ public partial class VM_CharacterViewer : ViewerVm
     /// <summary>Cached texture info per mesh for ReapplyAllTextures.</summary>
     private readonly Dictionary<GlMesh, TextureApplyInfo> _textureApplyInfoByMesh = new();
 
+    /// <summary>Hair-tint shapes of worn hair-slot items, with each one's baked tint: what
+    /// <see cref="SetWornHairSlotTint"/> recolors in place. Kept in step with
+    /// <see cref="_textureApplyInfoByMesh"/>.</summary>
+    private readonly Dictionary<GlMesh, (float R, float G, float B)?> _wornHairSlotTintShapes = new();
+
     private record TextureApplyInfo(
         Dictionary<int, string> EffectiveTextures,
         bool IsHairTint, float HairTintR, float HairTintG, float HairTintB,
@@ -2483,6 +2488,7 @@ public partial class VM_CharacterViewer : ViewerVm
         _builtMeshesByBodyPart.Clear();
         _cachedBodyMeshes.Clear();
         _textureApplyInfoByMesh.Clear();
+        _wornHairSlotTintShapes.Clear();
         _cachedBodyNifDiskPath = null;
         _cachedMeshPaths = null;
 
@@ -3414,21 +3420,23 @@ public partial class VM_CharacterViewer : ViewerVm
 
         bool BindNpcDiffuse(GlMesh mesh, NifMeshBuilder.BuiltMesh b, IReadOnlyDictionary<int, string> textures)
         {
+            // One decision for this load and for an in-place recolor (SetWornHairSlotTint).
+            var choice = HairTintChoice.For(isWornHairSlotItem, meshPaths.WornHairSlotTintRgb,
+                _faceGenHairTint, b.HairTintColor, _npcHairColorFromRecord);
             if (b.IsHairTintShader
-                && (wornHairSlotTint.HasValue || b.HairTintColor.HasValue ||
-                    _npcHairColorFromRecord.HasValue)
+                && choice.Tint.HasValue
                 && textures.TryGetValue(0, out string? hairDiffuse))
             {
-                var (tR, tG, tB) = wornHairSlotTint
-                                   ?? b.HairTintColor
-                                   ?? _npcHairColorFromRecord!.Value;
+                var (tR, tG, tB) = choice.Tint.Value;
                 outHairTint = true; outHairR = tR; outHairG = tG; outHairB = tB;
                 mesh.DiffuseTexture = textureManager.LoadTexture(hairDiffuse);
                 mesh.TintColor = new System.Numerics.Vector3(tR, tG, tB);
                 // The hair albedo compensation judges by the tint the texture was painted for,
                 // not by a worn-hair recolor that replaced it (see HairAlbedoNeutrality).
-                mesh.HairAuthoredTintMin = HairAlbedoNeutrality.AuthoredTintMin(
-                    b.HairTintColor, wornHairSlotTint.HasValue);
+                mesh.HairAuthoredTintMin = choice.AuthoredTintMin;
+                // A worn wig can be recolored in place later; keep what that needs.
+                if (isWornHairSlotItem)
+                    _wornHairSlotTintShapes[mesh] = b.HairTintColor;
 
                 string tintSrc = wornHairSlotTint.HasValue
                     ? "worn hair-slot tint from " +
@@ -3828,6 +3836,41 @@ public partial class VM_CharacterViewer : ViewerVm
     /// window's meshes and textures by ID collision, because the context current
     /// on that thread belonged to whichever popup rendered most recently.</para>
     /// </summary>
+    /// <summary>
+    /// Recolors the loaded scene's worn wigs in place to <paramref name="wornHairSlotTintRgb"/>
+    /// (the value a host would pass as <see cref="ResolvedNpcMeshPaths.WornHairSlotTintRgb"/>;
+    /// null = their own baked tint), without reloading anything. Each shape gets exactly what a
+    /// full load with that value would give it (<see cref="HairTintChoice"/>), and the scene's
+    /// stored inputs are updated, so later override applies and the software fallback agree.
+    /// The change shows on the next frame.
+    /// </summary>
+    /// <returns>False when there is no settled scene to recolor (none loaded, or a load or
+    /// rebuild in flight); the caller should then load with the new value instead.</returns>
+    public bool SetWornHairSlotTint((float R, float G, float B)? wornHairSlotTintRgb)
+    {
+        if (_cachedMeshPaths == null || HasPendingSceneWork || _sceneRebuildPending) return false;
+
+        _cachedMeshPaths = _cachedMeshPaths.WithWornHairSlotTintRgb(wornHairSlotTintRgb);
+        int recolored = 0;
+        foreach (var (mesh, baked) in _wornHairSlotTintShapes)
+        {
+            if (!_textureApplyInfoByMesh.ContainsKey(mesh)) continue; // torn down
+            var choice = HairTintChoice.For(true, wornHairSlotTintRgb, _faceGenHairTint, baked,
+                _npcHairColorFromRecord);
+            if (choice.Tint is not { } t) continue;
+            mesh.TintColor = new System.Numerics.Vector3(t.R, t.G, t.B);
+            mesh.HairAuthoredTintMin = choice.AuthoredTintMin;
+            recolored++;
+        }
+        LogVerbose("CharacterViewer: SetWornHairSlotTint " +
+            (wornHairSlotTintRgb is { } w
+                ? "(" + w.R.ToString("F3") + "," + w.G.ToString("F3") + "," + w.B.ToString("F3") + ")"
+                : "none (baked tints)") +
+            " recolored " + recolored + " worn hair-slot shape(s) in place");
+        RaiseSceneInputsChanged();
+        return true;
+    }
+
     public void ApplyMeshOverrides(IEnumerable<MeshOverride> overrides, CancellationToken ct = default)
     {
         var overrideList = overrides as List<MeshOverride> ?? overrides?.ToList() ?? new List<MeshOverride>();
@@ -4583,6 +4626,7 @@ public partial class VM_CharacterViewer : ViewerVm
         {
             Renderer.RemoveMesh(m);
             _textureApplyInfoByMesh.Remove(m);
+            _wornHairSlotTintShapes.Remove(m);
             m.Dispose();
         }
     }
@@ -4926,6 +4970,7 @@ public partial class VM_CharacterViewer : ViewerVm
         {
             Renderer.RemoveMesh(m);
             _textureApplyInfoByMesh.Remove(m);
+            _wornHairSlotTintShapes.Remove(m);
             m.Dispose();
         }
         _meshesByBodyPart.Remove("Head");
@@ -5017,6 +5062,7 @@ public partial class VM_CharacterViewer : ViewerVm
         _builtMeshesByBodyPart.Clear();
         _cachedBodyMeshes.Clear();
         _textureApplyInfoByMesh.Clear();
+        _wornHairSlotTintShapes.Clear();
         _cachedBodyNifDiskPath = null;
         _currentLoadedIdentityKey = "";
         _currentHeadMeshOverride = null;
@@ -5083,6 +5129,7 @@ public partial class VM_CharacterViewer : ViewerVm
         _builtMeshesByBodyPart.Clear();
         _cachedBodyMeshes.Clear();
         _textureApplyInfoByMesh.Clear();
+        _wornHairSlotTintShapes.Clear();
         _cachedBodyNifDiskPath = null;
         _cachedMeshPaths = null;
 
