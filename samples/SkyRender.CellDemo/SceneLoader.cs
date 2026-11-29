@@ -48,12 +48,20 @@ internal sealed class SceneLoader
         _game = game;
         _assets = assets;
         _log = log;
-        _walk = new CellWalk(game, log) { WeatherOverride = StartupOptions.Current.Weather };
+        _walk = new CellWalk(game, log)
+        {
+            WeatherOverride = StartupOptions.Current.Weather,
+            GameHour = StartupOptions.Current.Hour,
+            BuildSky = StartupOptions.Current.Sky,
+        };
     }
 
     /// <summary>Distant LOD reaches about 100 cells, the render distance the game is commonly set to
     /// draw everything at; it is also the camera's far plane while LOD is on.</summary>
     public const float LodReach = 409600f;
+
+    /// <summary>Build distant LOD uncut and hide it at draw time (<c>--live-lod</c>).</summary>
+    public static bool LiveLodCut { get; set; }
 
     public PreparedScene Prepare(CellEntry cell, WorldEntry? world, bool ring, bool lod, int generation,
         Action<string> progress, CancellationToken ct, IEnumerable<(int X, int Y)>? alsoCells = null)
@@ -126,7 +134,7 @@ internal sealed class SceneLoader
             {
                 Worldspace = lodWorld,
                 Eye = eye,
-                LoadedCells = new LoadedCells(data.LoadedCells),
+                LoadedCells = LiveLodCut ? null : new LoadedCells(data.LoadedCells),
                 MaxDistance = LodReach,
             }, _assets.ResolveAssetPath, _assets.Resolver);
             prepared.Mark("LOD");

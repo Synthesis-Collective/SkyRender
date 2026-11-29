@@ -14,7 +14,9 @@ public sealed record DistantLodRequest
     public required string Worldspace { get; init; }
     /// <summary>Camera position, Skyrim world units (Z up). Only X and Y pick the blocks.</summary>
     public required Vector3 Eye { get; init; }
-    /// <summary>The cells drawn at full detail; LOD under them is cut away. Null: none.</summary>
+    /// <summary>The cells drawn at full detail; LOD under them is cut away when it is built. Null: the
+    /// LOD is built uncut and hidden at draw time under the renderer's
+    /// <see cref="GlRenderer.SetLodLoadedCells"/> instead, so the set can change without a rebuild.</summary>
     public LoadedCells? LoadedCells { get; init; }
     public LodKinds Kinds { get; init; } = LodKinds.All;
     public LodDistances Distances { get; init; } = new();
@@ -57,33 +59,16 @@ public static class DistantLodLoader
     public static DistantLodData Load(DistantLodRequest request, Func<string, string?> resolveDiskPath,
         GameAssetResolver? reader = null)
     {
-        byte[] ReadAll(string path) => reader?.ReadResolvedBytesShared(path) ?? File.ReadAllBytes(path);
         var sw = Stopwatch.StartNew();
         string w = request.Worldspace;
-        var settings = request.Settings;
+        string? problem = null;
+        var settings = request.Settings ?? ReadSettings(w, resolveDiskPath, reader, out problem);
         if (settings is null)
-        {
-            string? lodPath = resolveDiskPath(LodSettings.PathFor(w));
-            if (lodPath is null)
-                return new DistantLodData { Problem = $"no {LodSettings.PathFor(w)} in the active sources", Elapsed = sw.Elapsed };
-            try { settings = LodSettings.Parse(ReadAll(lodPath)); }
-            catch (Exception ex) { return new DistantLodData { Problem = $"{LodSettings.PathFor(w)}: {ex.Message}", Elapsed = sw.Elapsed }; }
-        }
+            return new DistantLodData { Problem = problem, Elapsed = sw.Elapsed };
         var data = new DistantLodData { Settings = settings };
         var eye = new Vector2(request.Eye.X, request.Eye.Y);
-        var loaded = request.LoadedCells;
 
-        Dictionary<int, TreeLodType>? treeTypes = null;
-        if ((request.Kinds & LodKinds.Trees) != 0)
-        {
-            string? lst = resolveDiskPath(LodPaths.TreeList(w));
-            if (lst is null) data.Errors.Add($"{LodPaths.TreeList(w)}: not found; tree LOD skipped");
-            else
-            {
-                try { treeTypes = TreeLodFiles.ParseList(ReadAll(lst)); }
-                catch (Exception ex) { data.Errors.Add($"{LodPaths.TreeList(w)}: {ex.Message}"); }
-            }
-        }
+        var treeTypes = (request.Kinds & LodKinds.Trees) != 0 ? ReadTreeTypes(w, resolveDiskPath, reader, data.Errors) : null;
 
         bool terrain = (request.Kinds & LodKinds.Terrain) != 0, water = (request.Kinds & LodKinds.Water) != 0;
         foreach (LodKind kind in new[] { LodKind.Terrain, LodKind.Objects, LodKind.Trees })
@@ -98,31 +83,11 @@ public static class DistantLodLoader
             int found = 0, withWater = 0;
             foreach (var block in blocks)
             {
-                string game = block.MeshPath(w);
-                string? disk = resolveDiskPath(game);
-                if (disk is null) continue;
-                found++;
-                try
-                {
-                    if (kind == LodKind.Trees)
-                    {
-                        var groups = TreeLodFiles.ParseBlock(ReadAll(disk));
-                        if (LodMeshBuilder.BuildTrees(block, groups, treeTypes!, loaded, LodPaths.TreeAtlas(w)) is { } tp)
-                            data.Parts.Add(tp);
-                        continue;
-                    }
-                    bool blockWater = false;
-                    foreach (var shape in LodNifReader.Read(disk, includeWater: kind == LodKind.Terrain && water, reader))
-                    {
-                        LodMeshPart? part;
-                        if (shape.IsWater) { blockWater = true; part = LodMeshBuilder.BuildWater(block, shape, loaded); }
-                        else if (kind == LodKind.Terrain) part = terrain ? LodMeshBuilder.BuildTerrain(block, shape, loaded) : null;
-                        else part = LodMeshBuilder.BuildObjects(block, shape, loaded);
-                        if (part is not null) data.Parts.Add(part);
-                    }
-                    if (blockWater) withWater++;
-                }
-                catch (Exception ex) { data.Errors.Add($"{game}: {ex.Message}"); }
+                var parts = BuildBlock(block, w, request.Kinds, treeTypes, request.LoadedCells, resolveDiskPath, reader,
+                    data.Errors, out bool blockFound, out bool blockWater);
+                if (blockFound) found++;
+                if (blockWater) withWater++;
+                data.Parts.AddRange(parts);
             }
             if (kind != LodKind.Terrain || terrain) data.BlocksFound[kind] = found;
             if (kind == LodKind.Terrain && water) data.BlocksFound[LodKind.Water] = withWater;
@@ -130,4 +95,65 @@ public static class DistantLodLoader
         data.Elapsed = sw.Elapsed;
         return data;
     }
+
+    /// <summary>Reads a worldspace's <c>lodsettings</c> file; null (with the reason) when it is missing or bad.</summary>
+    public static LodSettings? ReadSettings(string worldspace, Func<string, string?> resolveDiskPath,
+        GameAssetResolver? reader, out string? problem)
+    {
+        problem = null;
+        string? lodPath = resolveDiskPath(LodSettings.PathFor(worldspace));
+        if (lodPath is null) { problem = $"no {LodSettings.PathFor(worldspace)} in the active sources"; return null; }
+        try { return LodSettings.Parse(ReadAll(lodPath, reader)); }
+        catch (Exception ex) { problem = $"{LodSettings.PathFor(worldspace)}: {ex.Message}"; return null; }
+    }
+
+    // The worldspace's tree type list, or null (with an error) when tree LOD cannot be drawn.
+    internal static Dictionary<int, TreeLodType>? ReadTreeTypes(string w, Func<string, string?> resolveDiskPath,
+        GameAssetResolver? reader, List<string> errors)
+    {
+        string? lst = resolveDiskPath(LodPaths.TreeList(w));
+        if (lst is null) { errors.Add($"{LodPaths.TreeList(w)}: not found; tree LOD skipped"); return null; }
+        try { return TreeLodFiles.ParseList(ReadAll(lst, reader)); }
+        catch (Exception ex) { errors.Add($"{LodPaths.TreeList(w)}: {ex.Message}"); return null; }
+    }
+
+    // One block's parts, GL-free. A terrain block yields its terrain (kinds has Terrain) and its LOD
+    // water (kinds has Water); a missing file yields nothing (found false), as in the engine.
+    internal static List<LodMeshPart> BuildBlock(LodBlock block, string w, LodKinds kinds,
+        Dictionary<int, TreeLodType>? treeTypes, LoadedCells? loaded, Func<string, string?> resolveDiskPath,
+        GameAssetResolver? reader, List<string> errors, out bool found, out bool hasWater)
+    {
+        var parts = new List<LodMeshPart>();
+        found = false; hasWater = false;
+        var kind = block.Kind;
+        if (kind == LodKind.Trees && treeTypes is null) return parts;
+        string game = block.MeshPath(w);
+        string? disk = resolveDiskPath(game);
+        if (disk is null) return parts;
+        found = true;
+        bool terrain = (kinds & LodKinds.Terrain) != 0, water = (kinds & LodKinds.Water) != 0;
+        try
+        {
+            if (kind == LodKind.Trees)
+            {
+                var groups = TreeLodFiles.ParseBlock(ReadAll(disk, reader));
+                if (LodMeshBuilder.BuildTrees(block, groups, treeTypes!, loaded, LodPaths.TreeAtlas(w)) is { } tp)
+                    parts.Add(tp);
+                return parts;
+            }
+            foreach (var shape in LodNifReader.Read(disk, includeWater: kind == LodKind.Terrain && water, reader))
+            {
+                LodMeshPart? part;
+                if (shape.IsWater) { hasWater = true; part = LodMeshBuilder.BuildWater(block, shape, loaded); }
+                else if (kind == LodKind.Terrain) part = terrain ? LodMeshBuilder.BuildTerrain(block, shape, loaded) : null;
+                else part = LodMeshBuilder.BuildObjects(block, shape, loaded);
+                if (part is not null) parts.Add(part);
+            }
+        }
+        catch (Exception ex) { errors.Add($"{game}: {ex.Message}"); }
+        return parts;
+    }
+
+    private static byte[] ReadAll(string path, GameAssetResolver? reader)
+        => reader?.ReadResolvedBytesShared(path) ?? File.ReadAllBytes(path);
 }

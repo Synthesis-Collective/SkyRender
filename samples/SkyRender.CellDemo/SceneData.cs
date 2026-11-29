@@ -37,6 +37,8 @@ internal sealed class SceneData
     public bool Grass { get; set; }
 
     public required SceneEnvironment Environment { get; set; }
+    /// <summary>The sky to draw (--sky), without its texture loader, which the GL side adds; or null.</summary>
+    public SkySettings? Sky { get; set; }
     /// <summary>One line naming where the light came from (weather, cell lighting).</summary>
     public string EnvironmentText { get; set; } = "";
     /// <summary>The sun casts shadows (exteriors).</summary>

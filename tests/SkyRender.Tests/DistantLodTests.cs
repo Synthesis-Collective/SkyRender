@@ -98,6 +98,31 @@ public class DistantLodTests
             .Should().OnlyContain(b => b.DistanceTo(eye) < 50000f);
     }
 
+    /// <summary>Every distance the selector uses is the host's (SkyrimPrefs.ini [TerrainManager]):
+    /// changing any one of the five changes what is selected for that kind.</summary>
+    [Theory]
+    [InlineData(nameof(LodDistances.Level0Distance), LodKind.Objects)]
+    [InlineData(nameof(LodDistances.Level1Distance), LodKind.Objects)]
+    [InlineData(nameof(LodDistances.MaximumDistance), LodKind.Objects)]
+    [InlineData(nameof(LodDistances.SplitDistanceMult), LodKind.Terrain)]
+    [InlineData(nameof(LodDistances.TreeLoadDistance), LodKind.Trees)]
+    public void Select_TakesEachDistanceFromTheHost(string field, LodKind kind)
+    {
+        var eye = new Vector2(3.3f * Cell, -7.1f * Cell);
+        var defaults = new LodDistances();
+        var halved = field switch
+        {
+            nameof(LodDistances.Level0Distance) => defaults with { Level0Distance = defaults.Level0Distance / 2 },
+            nameof(LodDistances.Level1Distance) => defaults with { Level1Distance = defaults.Level1Distance / 2 },
+            nameof(LodDistances.MaximumDistance) => defaults with { MaximumDistance = defaults.MaximumDistance / 2 },
+            nameof(LodDistances.SplitDistanceMult) => defaults with { SplitDistanceMult = defaults.SplitDistanceMult / 2 },
+            _ => defaults with { TreeLoadDistance = defaults.TreeLoadDistance / 2 },
+        };
+        var a = LodSelector.Select(kind, Tamriel, defaults, eye).ToHashSet();
+        var b = LodSelector.Select(kind, Tamriel, halved, eye).ToHashSet();
+        a.SetEquals(b).Should().BeFalse($"{field} should change the {kind} selection");
+    }
+
     [Fact]
     public void LoadedCells_InteriorExcludesTheOuterEdge()
     {

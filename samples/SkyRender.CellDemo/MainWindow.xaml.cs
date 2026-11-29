@@ -74,6 +74,7 @@ public partial class MainWindow : Window
         LogPathText.Text = _log.FilePath ?? "(no log file)";
         _log.Info("SkyRender " + SkyRenderInfo.Version + " cell demo");
         LodBox.IsChecked = _options.Lod;
+        SceneLoader.LiveLodCut = _options.LiveLod;
         RingBox.IsChecked = _options.Ring;
         foreach (var c in _options.Cycle) _cycle.Enqueue(c);
 

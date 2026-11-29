@@ -33,6 +33,10 @@ public class GlRenderer : IDisposable
     private GlShaderProgram? _shader;
     private GlShaderProgram? _debugShader;
     private GlShaderProgram? _wireframeShader;
+    private GlShaderProgram? _cutoutTintShader;
+    private GlShaderProgram? _skyShader;
+    private GlShaderProgram? _skyCompositeShader;
+    private GlShaderProgram? _skyCloudShader;
     private GlShaderProgram? _shadowShader;
     private int _debugVao;
 
@@ -50,6 +54,8 @@ public class GlRenderer : IDisposable
     private int _pointShadowTex = -1;
     private const int PointShadowSize = 1024;
     private const int PointShadowUnit = 22;
+    // The distant-LOD loaded-cell texture (SetLodLoadedCells), sampled by the vertex shaders.
+    private const int LodCellUnit = 23;
     private const float PointShadowNear = 1f;
     private Matrix4 _lightViewProj = Matrix4.Identity;
 
@@ -521,6 +527,15 @@ public class GlRenderer : IDisposable
     /// non-empty, only the listed vertex ranges are drawn, each in its own colour.</summary>
     public void DrawOverlayTranslucentTint(List<float> triangles, Vector3 color, float alpha,
         IReadOnlyList<(int FirstVertex, int VertexCount, Vector3 Color)> colorRanges)
+        => DrawOverlayTranslucentTint(triangles, color, alpha, colorRanges, depthTested: true);
+
+    /// <summary>As <see cref="DrawOverlayTranslucentTint(List{float}, Vector3, float, IReadOnlyList{ValueTuple{int, int, Vector3}})"/>,
+    /// with the depth test chosen by <paramref name="depthTested"/>. When false the triangles blend at
+    /// <paramref name="alpha"/> over everything already drawn, showing through whatever is in front
+    /// as the line pass does (same blend, destination alpha kept at 1, no depth writes). When true it
+    /// is the depth-tested tint.</summary>
+    public void DrawOverlayTranslucentTint(List<float> triangles, Vector3 color, float alpha,
+        IReadOnlyList<(int FirstVertex, int VertexCount, Vector3 Color)> colorRanges, bool depthTested)
     {
         int floats = UploadScaledPosNormal(triangles, ref _overlayTintScratch);
         if (floats == 0) return;
@@ -532,9 +547,16 @@ public class GlRenderer : IDisposable
         GL.BlendFuncSeparate(BlendingFactorSrc.SrcAlpha, BlendingFactorDest.OneMinusSrcAlpha,
             BlendingFactorSrc.Zero, BlendingFactorDest.One);
         GL.DepthMask(false);
-        GL.Enable(EnableCap.DepthTest);
-        GL.Enable(EnableCap.PolygonOffsetFill);
-        GL.PolygonOffset(-1.0f, -2.0f);
+        if (depthTested)
+        {
+            GL.Enable(EnableCap.DepthTest);
+            GL.Enable(EnableCap.PolygonOffsetFill);
+            GL.PolygonOffset(-1.0f, -2.0f);
+        }
+        else
+        {
+            GL.Disable(EnableCap.DepthTest);
+        }
 
         int vertexCount = floats / 6;
         if (colorRanges.Count == 0)
@@ -562,6 +584,97 @@ public class GlRenderer : IDisposable
         _debugShader.SetFloat("u_alpha", 1f);
     }
     private float[]? _overlayTintScratch;
+
+    /// <summary>Tints a mesh already in the scene the way <see cref="DrawOverlayTranslucentTint"/>
+    /// tints a triangle list (lit, translucent, depth-tested with a small polygon offset, destination
+    /// alpha kept at 1), but drawn from the mesh's own buffers, placement and billboard turn, and
+    /// with its cut-out applied: the diffuse texture's alpha (times vertex alpha and material alpha,
+    /// as the main pass computes it) is tested per fragment, so a leaf, grass or moss card is tinted
+    /// only where its leaves are and its transparent part is left alone.
+    /// <list type="bullet">
+    /// <item>An alpha-test shape (<see cref="GlMesh.UseAlphaTest"/>) discards below its own
+    /// <see cref="GlMesh.AlphaThreshold"/>, exactly as the main pass does.</item>
+    /// <item>An alpha-blend shape (<see cref="GlMesh.HasAlphaBlend"/>) has no hard edge in the game;
+    /// it discards below <paramref name="blendAlphaCutoff"/> (when it is also alpha-tested, below the
+    /// larger of the two).</item>
+    /// <item>Any other shape, or one with no diffuse texture, is tinted whole.</item>
+    /// </list>
+    /// Single-sided shapes are back-face culled; double-sided ones tint both faces. Valid only inside
+    /// <see cref="IRenderOverlay.Draw"/> (it relies on the scene's depth buffer, as the triangle tint
+    /// does); usable in or outside a surface pass. It uses its own shader, and on return rebinds the
+    /// debug shader and overlay VAO and restores the blend, depth and cull state it found. Returns
+    /// false, drawing nothing, before <see cref="Initialize"/> or for a mesh that is disposed, not
+    /// rendering (<see cref="GlMesh.ShouldRender"/>) or instanced grass (<see cref="GlMesh.IsGrass"/>),
+    /// which this shader does not draw.</summary>
+    /// <param name="mesh">A mesh in <see cref="Meshes"/> (for example a pick result's mesh).</param>
+    /// <param name="color">Tint colour.</param>
+    /// <param name="alpha">Tint opacity, as for <see cref="DrawOverlayTranslucentTint"/>.</param>
+    /// <param name="ctx">The overlay context handed to <see cref="IRenderOverlay.Draw"/>.</param>
+    /// <param name="blendAlphaCutoff">Coverage below which an alpha-blend shape counts as cut out.</param>
+    public bool DrawOverlayCutoutTint(GlMesh mesh, Vector3 color, float alpha, in OverlayContext ctx,
+        float blendAlphaCutoff = 0.5f)
+    {
+        var shader = _cutoutTintShader;
+        if (shader == null || mesh.IsDisposed || !mesh.ShouldRender || mesh.IsGrass || mesh.IndexCount == 0)
+            return false;
+
+        bool sample = (mesh.UseAlphaTest || mesh.HasAlphaBlend) && mesh.DiffuseTexture != 0;
+        float cutoff = mesh.UseAlphaTest
+            ? (mesh.HasAlphaBlend ? Math.Max(mesh.AlphaThreshold, blendAlphaCutoff) : mesh.AlphaThreshold)
+            : blendAlphaCutoff;
+
+        var view = ctx.View;
+        var projection = ctx.Projection;
+        var shared = _frameModel;
+        shader.Use();
+        shader.SetMatrix4("u_view", ref view);
+        shader.SetMatrix4("u_projection", ref projection);
+        shader.SetMatrix4("u_model", ref shared);
+        if (ReferenceEquals(_modelOverriddenOn, shader)) _modelOverriddenOn = null;
+        ApplyMeshModel(shader, mesh, shared);
+        shader.SetInt("texture_diffuse", 0);
+        shader.SetBool("u_sampleTexture", sample);
+        shader.SetBool("u_useVertexAlpha", mesh.HasVertexColors && !mesh.VertexAlphaIsWindWeight);
+        shader.SetFloat("material_alpha", mesh.MaterialAlpha);
+        shader.SetFloat("u_cutoff", cutoff);
+        shader.SetVector3("u_color", color.X, color.Y, color.Z);
+        shader.SetFloat("u_alpha", alpha);
+        if (sample)
+        {
+            GL.ActiveTexture(TextureUnit.Texture0);
+            GL.BindTexture(TextureTarget.Texture2D, mesh.DiffuseTexture);
+        }
+
+        bool blendWas = GL.IsEnabled(EnableCap.Blend);
+        bool depthWas = GL.IsEnabled(EnableCap.DepthTest);
+        bool cullWas = GL.IsEnabled(EnableCap.CullFace);
+        GL.Enable(EnableCap.Blend);
+        GL.BlendFuncSeparate(BlendingFactorSrc.SrcAlpha, BlendingFactorDest.OneMinusSrcAlpha,
+            BlendingFactorSrc.Zero, BlendingFactorDest.One);
+        GL.DepthMask(false);
+        GL.Enable(EnableCap.DepthTest);
+        GL.Enable(EnableCap.PolygonOffsetFill);
+        GL.PolygonOffset(-1.0f, -2.0f);
+        if (mesh.IsDoubleSided) GL.Disable(EnableCap.CullFace);
+        else { GL.Enable(EnableCap.CullFace); GL.CullFace(CullFaceMode.Back); }
+        BeginClipPass(shader);
+
+        GL.BindVertexArray(mesh.Vao);
+        GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount, DrawElementsType.UnsignedInt, 0);
+
+        EndClipPass();
+        GL.Disable(EnableCap.PolygonOffsetFill);
+        if (!depthWas) GL.Disable(EnableCap.DepthTest);
+        GL.DepthMask(true);
+        if (!blendWas) GL.Disable(EnableCap.Blend);
+        if (cullWas) GL.Enable(EnableCap.CullFace); else GL.Disable(EnableCap.CullFace);
+
+        // Hand the overlay passes back their shader and buffers.
+        _debugShader?.Use();
+        GL.BindVertexArray(_debugVao);
+        GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
+        return true;
+    }
 
     /// <summary>Copies a 6-float (position + normal) triangle list into <paramref name="scratch"/> with
     /// positions scaled by ModelScale, and uploads it to the bound debug VBO. Returns the float count,
@@ -970,7 +1083,7 @@ public class GlRenderer : IDisposable
     /// <see cref="EndClipPass"/> MUST write <c>gl_ClipDistance[0]</c> — a shader that
     /// leaves it unwritten while the clip distance is enabled yields an undefined
     /// clip result, not an unclipped one. Currently that means basic.vert,
-    /// wireframe.vert, depth_only.vert and shadow_depth.vert.
+    /// wireframe.vert, depth_only.vert, shadow_depth.vert and overlay_cutout_tint.vert.
     /// </summary>
     private void BeginClipPass(GlShaderProgram shader)
     {
@@ -1144,6 +1257,16 @@ public class GlRenderer : IDisposable
         // VAO and draws a flat-colored edge overlay on top of the solid mesh.
         _wireframeShader = GlShaderProgram.Load(shaderDirectory, "wireframe.vert", "wireframe.frag");
 
+        // Cut-out-aware overlay tint: reads position, normal, texcoord and vertex colour from the
+        // standard mesh VAO and discards what the shape's alpha test / blend would cut out (see
+        // DrawOverlayCutoutTint).
+        _cutoutTintShader = GlShaderProgram.Load(shaderDirectory, "overlay_cutout_tint.vert", "overlay_cutout_tint.frag");
+
+        // Sky (GlRenderer.Sky): the dome pass into the sky buffer, then the composite into the frame.
+        _skyShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "sky.frag");
+        _skyCompositeShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "sky_composite.frag");
+        _skyCloudShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "sky_cloud.frag");
+
         // Shadow-depth shader — reads position + texcoords (locations 0, 2)
         // from the standard mesh VAO, transforms by u_lightViewProj, and
         // emits depth-only output (no color attachment on the shadow FBO).
@@ -1244,7 +1367,110 @@ public class GlRenderer : IDisposable
         // glDrawArrays(TRIANGLES, 0, 3) call to be valid in core profile.
         _ssaoFullscreenVao = GL.GenVertexArray();
 
+        // Distant-LOD loaded-cell cut: the three vertex shaders that draw LOD sample the cell texture.
+        _lodCutAvailable = GL.GetInteger(GetPName.MaxCombinedTextureImageUnits) > LodCellUnit;
+        foreach (var program in new[] { _shader, _shadowShader, _depthOnlyShader })
+        {
+            if (program is null) continue;
+            program.Use();
+            program.SetInt("u_lodCells", LodCellUnit);
+            program.SetInt("u_lodCut", 0);
+        }
+        lock (_lodCellsLock) _lodCellsDirty = true;   // (re)upload the current set on this context
+
         _initialized = true;
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    //  DISTANT LOD: LOADED-CELL CUT AT DRAW TIME
+    // ═══════════════════════════════════════════════════════════════════════
+
+    private int _lodCellTex = -1;
+    private Vector4 _lodCellRect;               // south-west cell xy, size zw (0 size: none loaded)
+    private (int X, int Y)[] _lodCells = [];
+    private bool _lodCellsDirty;
+    private bool _lodCutAvailable;
+    private readonly object _lodCellsLock = new();
+
+    /// <summary>
+    /// The exterior cells drawn at full detail, under which distant LOD built without a baked cut
+    /// (<see cref="World.LodMeshPart.LiveCut"/>, <see cref="GlMesh.LodCut"/>) is hidden at draw time:
+    /// terrain LOD vertices strictly inside the loaded area are lowered by 230 model units, as the
+    /// engine's LOD landscape vertex shader does, and LOD triangles (terrain lying in one cell, object,
+    /// tree and water triangles by their owner cell) in a loaded cell are dropped. Nothing is rebuilt or
+    /// re-uploaded but a one-byte-per-cell texture over the set's bounding box. Callable from any thread
+    /// at any time; it takes effect at the next <see cref="Render"/>. Add a cell's full terrain before
+    /// listing it here, or the area shows a hole for the frames between. Empty: nothing is cut.
+    /// </summary>
+    public void SetLodLoadedCells(IEnumerable<(int X, int Y)> cells)
+    {
+        var copy = new HashSet<(int X, int Y)>(cells).ToArray();
+        lock (_lodCellsLock) { _lodCells = copy; _lodCellsDirty = true; }
+    }
+
+    /// <summary>
+    /// The distant LOD kinds drawn (<see cref="GlMesh.DistantLod"/>): terrain, objects, trees, water.
+    /// A mesh of a kind left out is skipped by every pass, with nothing rebuilt. Settable from any
+    /// thread at any time; it takes effect at the next <see cref="Render"/>. Default: all.
+    /// </summary>
+    public World.LodKinds LodVisibleKinds
+    {
+        get => _lodVisibleKinds;
+        set => _lodVisibleKinds = value;
+    }
+    private volatile World.LodKinds _lodVisibleKinds = World.LodKinds.All;
+
+    /// <summary>The cells last passed to <see cref="SetLodLoadedCells"/>.</summary>
+    public IReadOnlyList<(int X, int Y)> LodLoadedCells { get { lock (_lodCellsLock) return _lodCells; } }
+
+    // GL thread, start of Render: upload a changed cell set and bind the texture for the frame.
+    private void ApplyLodLoadedCells()
+    {
+        if (!_lodCutAvailable) return;
+        (int X, int Y)[]? cells = null;
+        lock (_lodCellsLock) if (_lodCellsDirty) { cells = _lodCells; _lodCellsDirty = false; }
+        if (cells is not null)
+        {
+            if (cells.Length == 0) _lodCellRect = Vector4.Zero;
+            else
+            {
+                int x0 = int.MaxValue, y0 = int.MaxValue, x1 = int.MinValue, y1 = int.MinValue;
+                foreach (var (x, y) in cells) { x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y); }
+                int w = x1 - x0 + 1, h = y1 - y0 + 1;
+                var bytes = new byte[w * h];
+                foreach (var (x, y) in cells) bytes[(y - y0) * w + (x - x0)] = 255;
+                if (_lodCellTex == -1)
+                {
+                    _lodCellTex = GL.GenTexture();
+                    GL.BindTexture(TextureTarget.Texture2D, _lodCellTex);
+                    GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+                    GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+                    GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+                    GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+                }
+                GL.BindTexture(TextureTarget.Texture2D, _lodCellTex);
+                GL.PixelStore(PixelStoreParameter.UnpackAlignment, 1);
+                GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.R8, w, h, 0, PixelFormat.Red, PixelType.UnsignedByte, bytes);
+                GL.PixelStore(PixelStoreParameter.UnpackAlignment, 4);
+                _lodCellRect = new Vector4(x0, y0, w, h);
+            }
+        }
+        if (_lodCellTex != -1)
+        {
+            GL.ActiveTexture(TextureUnit.Texture0 + LodCellUnit);
+            GL.BindTexture(TextureTarget.Texture2D, _lodCellTex);
+            GL.ActiveTexture(TextureUnit.Texture0);
+        }
+    }
+
+    // Per draw, in each pass whose vertex shader carries the cut: the mesh's mode, or off.
+    private void SetLodCutUniforms(GlShaderProgram shader, GlMesh mesh)
+    {
+        bool on = _lodCutAvailable && mesh.LodCut != LodCutMode.None && mesh.LodCellVbo != 0 && _lodCellRect.Z > 0;
+        shader.SetInt("u_lodCut", on ? (int)mesh.LodCut : 0);
+        if (!on) return;
+        shader.SetFloat("u_lodSink", mesh.LodTerrainSink);
+        shader.SetVector4("u_lodCellRect", _lodCellRect);
     }
 
     public void AddMesh(GlMesh mesh)
@@ -1295,7 +1521,13 @@ public class GlRenderer : IDisposable
 
         // Host partition hiding (GlMesh.HiddenPartitionSlots) is applied here, on the GL thread,
         // before any pass draws. A no-op for every mesh whose mask did not change.
-        foreach (var mesh in _meshes) mesh.ApplyHiddenPartitionSlots();
+        var lodKinds = LodVisibleKinds;
+        foreach (var mesh in _meshes)
+        {
+            mesh.ApplyHiddenPartitionSlots();
+            mesh.LodKindHidden = mesh.DistantLod is { } kind && (lodKinds & (World.LodKinds)(1 << (int)kind)) == 0;
+        }
+        ApplyLodLoadedCells();
 
         EmitGlStateDiagnostic(viewportWidth, viewportHeight);
         EmitDrawListDiagnostic();
@@ -1382,6 +1614,8 @@ public class GlRenderer : IDisposable
         if (TransparentBackground) GL.ClearColor(0f, 0f, 0f, 0f);
         else GL.ClearColor(clear.X, clear.Y, clear.Z, 1f);
         GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+        if (Sky is { } sky && !TransparentBackground)
+            DrawSky(sky, viewMatPre, projMatPre, viewportWidth, viewportHeight);
 
         _shader.Use();
         _shader.SetBool("u_enableToneMapping", EnableToneMapping);
@@ -2159,6 +2393,7 @@ public class GlRenderer : IDisposable
             }
 
             ApplyMeshModel(_shadowShader!, mesh, model);
+            SetLodCutUniforms(_shadowShader!, mesh);
             GL.BindVertexArray(mesh.Vao);
             GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
                 DrawElementsType.UnsignedInt, 0);
@@ -2251,6 +2486,200 @@ public class GlRenderer : IDisposable
     /// <summary>Deletes the viewport-sized bloom FBOs + textures, resetting
     /// each handle to -1. Mirrors <see cref="DestroySsaoFbos"/>; shared by the
     /// resize path and Dispose.</summary>
+    // ═══════════════════════════════════════════════════════════════════════
+    //  SKY
+    // ═══════════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// The sky drawn behind the scene: the dome's gradient, cloud layers, sun, moons and stars
+    /// (<see cref="SkySettings"/>). Null (the default): the frame is cleared to <see cref="ClearColor"/>
+    /// exactly as before. The sky is composed in linear colour, then finished by
+    /// <see cref="ImageSpace"/> once, as the engine finishes the whole frame. Not drawn with
+    /// <see cref="TransparentBackground"/>. Set on the GL thread (or between frames).
+    /// </summary>
+    public SkySettings? Sky { get; set; }
+
+    /// <summary>Seconds of sky time: cloud layers scroll by their speed times this. Update it per frame.</summary>
+    public float SkyTime { get; set; }
+
+    private int _skyFbo = -1, _skyTex = -1;
+    private (int W, int H) _skyFboSize;
+    // Textures loaded by path through SkySettings.LoadTexture; owned by that loader, never deleted here.
+    private readonly Dictionary<string, int> _skyTextures = new(StringComparer.OrdinalIgnoreCase);
+
+    private int SkyTexture(SkySettings sky, string? path)
+    {
+        if (string.IsNullOrEmpty(path) || sky.LoadTexture is null) return 0;
+        if (_skyTextures.TryGetValue(path, out int t)) return t;
+        t = sky.LoadTexture(path) ?? 0;
+        _skyTextures[path] = t;
+        return t;
+    }
+
+    private bool EnsureSkyFbo(int width, int height)
+    {
+        if (_skyFboSize == (width, height) && _skyFbo != -1) return true;
+        DestroySkyFbo();
+        _skyTex = GL.GenTexture();
+        GL.BindTexture(TextureTarget.Texture2D, _skyTex);
+        GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgba16f, width, height, 0, PixelFormat.Rgba, PixelType.HalfFloat, IntPtr.Zero);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+        _skyFbo = GL.GenFramebuffer();
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, _skyFbo);
+        GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0, TextureTarget.Texture2D, _skyTex, 0);
+        bool ok = GL.CheckFramebufferStatus(FramebufferTarget.Framebuffer) == FramebufferErrorCode.FramebufferComplete;
+        if (!ok) { DestroySkyFbo(); return false; }
+        _skyFboSize = (width, height);
+        return true;
+    }
+
+    private void DestroySkyFbo()
+    {
+        if (_skyTex != -1) { GL.DeleteTexture(_skyTex); _skyTex = -1; }
+        if (_skyFbo != -1) { GL.DeleteFramebuffer(_skyFbo); _skyFbo = -1; }
+        _skyFboSize = (0, 0);
+    }
+
+    // Composes the sky into the sky buffer and lays it over the cleared frame (depth untouched, so the
+    // scene draws over it). Restores the host framebuffer, viewport-wide.
+    private void DrawSky(SkySettings sky, Matrix4 view, Matrix4 projection, int width, int height)
+    {
+        if (_skyShader is null || _skyCompositeShader is null || _ssaoFullscreenVao == -1) return;
+        int hostFbo = GL.GetInteger(GetPName.DrawFramebufferBinding);
+        bool srgbWas = GL.IsEnabled(EnableCap.FramebufferSrgb);
+        if (!EnsureSkyFbo(width, height)) return;
+        bool depthWas = GL.IsEnabled(EnableCap.DepthTest), cullWas = GL.IsEnabled(EnableCap.CullFace), blendWas = GL.IsEnabled(EnableCap.Blend);
+        GL.Disable(EnableCap.DepthTest);
+        GL.Disable(EnableCap.CullFace);
+        GL.Disable(EnableCap.FramebufferSrgb);
+        GL.DepthMask(false);
+        GL.BindVertexArray(_ssaoFullscreenVao);
+
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, _skyFbo);
+        GL.Viewport(0, 0, width, height);
+        GL.Disable(EnableCap.Blend);
+        _skyShader.Use();
+        _skyShader.SetMatrix4("u_view", ref view);
+        _skyShader.SetVector2("u_projScale", 1f / projection.M11, 1f / projection.M22);
+        var grad = sky.Gradient ?? SkyGradient;
+        var keys = grad?.ShaderKeys ?? Array.Empty<SkyGradientKey>();
+        for (int i = 0; i < keys.Count; i++)
+            _skyShader.SetVector4($"u_skyKeys[{i}]", keys[i].Color.X, keys[i].Color.Y, keys[i].Color.Z, keys[i].ElevationDegrees);
+        _skyShader.SetInt("u_skyKeyCount", keys.Count);
+        _skyShader.SetVector3("u_skyFlat", ClearColor.X, ClearColor.Y, ClearColor.Z);
+        SetSkyBodies(sky, view);
+        GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
+        DrawSkyClouds(sky, view, projection);
+
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, hostFbo);
+        GL.Viewport(0, 0, width, height);
+        GL.Disable(EnableCap.Blend);
+        if (srgbWas) GL.Enable(EnableCap.FramebufferSrgb);
+        _skyCompositeShader.Use();
+        GL.ActiveTexture(TextureUnit.Texture0);
+        GL.BindTexture(TextureTarget.Texture2D, _skyTex);
+        _skyCompositeShader.SetInt("u_sky", 0);
+        _skyCompositeShader.SetBool("u_imageSpaceEnabled", ImageSpace is not null);
+        if (ImageSpace is { } isf)
+        {
+            _skyCompositeShader.SetVector4("u_isParam", isf.ReinhardCoefficient, isf.ExposureRatio, isf.AdaptedLuminance, isf.OutputExponent);
+            _skyCompositeShader.SetVector4("u_isCinematic", isf.Saturation, isf.Brightness, isf.Contrast, 0f);
+            _skyCompositeShader.SetVector4("u_isTint", isf.TintColor.X, isf.TintColor.Y, isf.TintColor.Z, isf.TintAmount);
+        }
+        GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
+
+        GL.BindVertexArray(0);
+        GL.DepthMask(true);
+        if (depthWas) GL.Enable(EnableCap.DepthTest);
+        if (cullWas) GL.Enable(EnableCap.CullFace);
+        if (blendWas) GL.Enable(EnableCap.Blend);
+    }
+
+    // The sun, moons and stars of the base pass: uniforms and textures (units 1 and up).
+    private void SetSkyBodies(SkySettings sky, Matrix4 view)
+    {
+        var s = _skyShader!;
+        s.SetInt("u_sunDisc", 1);
+        s.SetInt("u_sunGlare", 2);
+        int disc = 0, glare = 0;
+        if (sky.Sun is { } sun)
+        {
+            disc = SkyTexture(sky, sun.DiscTexturePath);
+            glare = SkyTexture(sky, sun.GlareTexturePath);
+            var dir = sun.Direction ?? Lights[1].Direction;
+            dir = dir.LengthSquared > 1e-12f ? dir.Normalized() : Vector3.UnitY;
+            s.SetVector3("u_sunDir", dir.X, dir.Y, dir.Z);
+            s.SetVector3("u_sunColor", sun.Color.X, sun.Color.Y, sun.Color.Z);
+            s.SetVector2("u_sunSizes", sun.DiscSizeDegrees, sun.GlareSizeDegrees);
+        }
+        s.SetBool("u_sunOn", sky.Sun is not null && (disc != 0 || glare != 0));
+        s.SetBool("u_sunHasDisc", disc != 0);
+        s.SetBool("u_sunHasGlare", glare != 0);
+        BindSkyUnit(1, disc);
+        BindSkyUnit(2, glare);
+
+        int moons = 0;
+        foreach (var moon in sky.Moons)
+        {
+            if (moons == SkySettings.MaxMoons) break;
+            int tex = SkyTexture(sky, moon.TexturePath);
+            if (tex == 0) continue;
+            var d = DirectionFromAzEl(moon.AzimuthDegrees, moon.ElevationDegrees);
+            s.SetVector4($"u_moonDirSize[{moons}]", d.X, d.Y, d.Z, moon.SizeDegrees);
+            s.SetVector3($"u_moonColor[{moons}]", moon.Color.X, moon.Color.Y, moon.Color.Z);
+            s.SetInt($"u_moon{moons}", 3 + moons);
+            BindSkyUnit(3 + moons, tex);
+            moons++;
+        }
+        s.SetInt("u_moonCount", moons);
+
+        int stars = sky.Stars is { Visibility: > 0f } st ? SkyTexture(sky, st.TexturePath) : 0;
+        s.SetFloat("u_starsVisibility", stars != 0 ? Math.Clamp(sky.Stars!.Visibility, 0f, 1f) : 0f);
+        s.SetFloat("u_starsTiling", sky.Stars?.Tiling ?? 1f);
+        s.SetInt("u_stars", 7);
+        BindSkyUnit(7, stars);
+        GL.ActiveTexture(TextureUnit.Texture0);
+    }
+
+    private static void BindSkyUnit(int unit, int texture)
+    {
+        GL.ActiveTexture(TextureUnit.Texture0 + unit);
+        GL.BindTexture(TextureTarget.Texture2D, texture);
+    }
+
+    // The cloud layers, in order, each blended over the sky buffer (destination alpha kept at 1).
+    private void DrawSkyClouds(SkySettings sky, Matrix4 view, Matrix4 projection)
+    {
+        if (_skyCloudShader is null || sky.Clouds.Count == 0) return;
+        _skyCloudShader.Use();
+        _skyCloudShader.SetMatrix4("u_view", ref view);
+        _skyCloudShader.SetVector2("u_projScale", 1f / projection.M11, 1f / projection.M22);
+        _skyCloudShader.SetInt("u_cloud", 0);
+        _skyCloudShader.SetFloat("u_cloudHorizonFade", MathF.Sin(MathHelper.DegreesToRadians(Math.Clamp(sky.CloudHorizonFadeDegrees, 0.01f, 90f))));
+        GL.Enable(EnableCap.Blend);
+        GL.BlendFuncSeparate(BlendingFactorSrc.SrcAlpha, BlendingFactorDest.OneMinusSrcAlpha, BlendingFactorSrc.Zero, BlendingFactorDest.One);
+        GL.ActiveTexture(TextureUnit.Texture0);
+        int n = Math.Min(sky.Clouds.Count, SkySettings.MaxCloudLayers);
+        for (int i = 0; i < n; i++)
+        {
+            var layer = sky.Clouds[i];
+            int tex = SkyTexture(sky, layer.TexturePath);
+            if (tex == 0 || layer.Alpha <= 0f) continue;
+            GL.BindTexture(TextureTarget.Texture2D, tex);
+            _skyCloudShader.SetVector3("u_cloudColor", layer.Color.X, layer.Color.Y, layer.Color.Z);
+            _skyCloudShader.SetFloat("u_cloudAlpha", layer.Alpha);
+            _skyCloudShader.SetFloat("u_cloudScale", layer.Scale);
+            // Wrapped to one repeat, so a long-running clock keeps its float precision.
+            float u = layer.Speed.X * SkyTime, v = layer.Speed.Y * SkyTime;
+            _skyCloudShader.SetVector2("u_cloudOffset", u - MathF.Floor(u), v - MathF.Floor(v));
+            GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
+        }
+        GL.Disable(EnableCap.Blend);
+    }
+
     private void DestroyBloomFbos()
     {
         if (_bloomSceneTex != -1) { GL.DeleteTexture(_bloomSceneTex); _bloomSceneTex = -1; }
@@ -2612,6 +3041,7 @@ public class GlRenderer : IDisposable
             }
 
             ApplyMeshModel(_depthOnlyShader!, mesh, model);
+            SetLodCutUniforms(_depthOnlyShader!, mesh);
             GL.BindVertexArray(mesh.Vao);
             GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
                 DrawElementsType.UnsignedInt, 0);
@@ -3436,6 +3866,7 @@ public class GlRenderer : IDisposable
 
         // Draw
         ApplyMeshModel(_shader!, mesh, _frameModel);
+        SetLodCutUniforms(_shader!, mesh);
         GL.BindVertexArray(mesh.Vao);
         if (mesh.IsGrass && mesh.InstanceVbo != 0)
         {
@@ -3659,6 +4090,10 @@ public class GlRenderer : IDisposable
             _debugShader?.Dispose();
             _vertexColorShader?.Dispose();
             _wireframeShader?.Dispose();
+            _cutoutTintShader?.Dispose();
+            _skyShader?.Dispose();
+            _skyCompositeShader?.Dispose();
+            _skyCloudShader?.Dispose();
 
             // The shadow + SSAO shader programs, the default cubemap, the SSAO
             // fullscreen VAO, and the lazily-created shadow / SSAO FBOs were all
@@ -3692,9 +4127,14 @@ public class GlRenderer : IDisposable
             // Viewport-sized SSAO / depth-prepass FBOs + the once-created noise tex.
             DestroySsaoFbos();
             if (_ssaoNoiseTex != -1) GL.DeleteTexture(_ssaoNoiseTex);
+            if (_lodCellTex != -1) GL.DeleteTexture(_lodCellTex);
 
             // Viewport-sized bloom FBOs (created lazily by EnsureBloomFbos).
             DestroyBloomFbos();
+
+            // Viewport-sized sky buffer (created lazily by EnsureSkyFbo).
+            if (_skyTex != -1) GL.DeleteTexture(_skyTex);
+            if (_skyFbo != -1) GL.DeleteFramebuffer(_skyFbo);
 
             _disposed = true;
         }
@@ -3716,6 +4156,14 @@ public class GlRenderer : IDisposable
         _debugShader = null;
         _vertexColorShader = null;
         _wireframeShader = null;
+        _cutoutTintShader = null;
+        _skyShader = null;
+        _skyCompositeShader = null;
+        _skyCloudShader = null;
+        _skyFbo = -1;
+        _skyTex = -1;
+        _skyFboSize = (0, 0);
+        _skyTextures.Clear();
         _shadowShader = null;
         _shadowFbo = -1;
         _shadowDepthTex = -1;
@@ -3732,6 +4180,7 @@ public class GlRenderer : IDisposable
         _ssaoBlurFbo = -1;
         _ssaoBlurTex = -1;
         _ssaoNoiseTex = -1;
+        _lodCellTex = -1;
         _ssaoFullscreenVao = -1;
         _ssaoFboSize = (0, 0);
         _bloomShader = null;

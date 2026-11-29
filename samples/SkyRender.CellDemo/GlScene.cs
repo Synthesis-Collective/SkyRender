@@ -41,6 +41,22 @@ internal sealed class GlScene : IDisposable
 
         // The cell's light: weather or cell lighting, image space, fog, sky.
         renderer.ApplyEnvironment(scene.Data.Environment);
+        if (scene.Data.Sky is { } sky)
+        {
+            var load = GlWorldFactory.LoaderFor(Textures);
+            var paths = sky.Clouds.Select(c => c.TexturePath)
+                .Concat(sky.Moons.Select(m => m.TexturePath))
+                .Concat(new[] { sky.Sun?.DiscTexturePath, sky.Sun?.GlareTexturePath, sky.Stars?.TexturePath })
+                .Where(p => p is not null).Distinct();
+            foreach (var p in paths)
+                if (load(p!) is null) log.LogMessage($"sky texture not found: {p}");
+            log.LogMessage($"sky: {sky.Clouds.Count} cloud layer(s), sun {(sky.Sun is null ? "none" : "yes")}, " +
+                $"{sky.Moons.Count} moon(s), stars {sky.Stars?.Visibility ?? 0f:0.##}");
+            foreach (var c in sky.Clouds)
+                log.LogMessage($"  cloud {c.TexturePath}: colour ({c.Color.X:0.##}, {c.Color.Y:0.##}, {c.Color.Z:0.##}), alpha {c.Alpha:0.##}, speed ({c.Speed.X:0.###}, {c.Speed.Y:0.###})");
+            renderer.Sky = sky with { LoadTexture = load };
+        }
+        else renderer.Sky = null;
         renderer.EnableShadows = scene.Data.SunShadows;
         renderer.ShadowBounds = null;
         renderer.PointLights.Clear();
@@ -133,6 +149,7 @@ internal sealed class GlScene : IDisposable
         {
             var glLod = GlWorldFactory.CreateDistantLod(lod, Textures, data.LodWater);
             glLod.AddTo(_renderer);
+            _renderer.SetLodLoadedCells(SceneLoader.LiveLodCut ? data.LoadedCells : Array.Empty<(int, int)>());
             MeshCount += glLod.Meshes.Count;
             yield return "distant LOD";
         }

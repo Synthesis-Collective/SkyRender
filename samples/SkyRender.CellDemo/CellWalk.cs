@@ -40,8 +40,11 @@ internal sealed class CellWalk
     private const string DefaultLandDiffuse = @"textures\landscape\dirt02.dds";
     /// <summary>The weather used when neither region nor climate names one.</summary>
     private const string FallbackWeather = "SkyrimClear";
-    /// <summary>The hour the sun is placed for.</summary>
-    private const float GameHour = 12f;
+    /// <summary>The hour the sun is placed for; before 5 or from 21 the weather's night colours are used.</summary>
+    public float GameHour { get; set; } = 12f;
+    /// <summary>Build <see cref="SceneData.Sky"/> from the weather and climate (--sky).</summary>
+    public bool BuildSky { get; set; }
+    private bool Night => GameHour < 5f || GameHour >= 21f;
     /// <summary>The adapted luminance the image space's contrast pivots on: one frame has no eye
     /// adaptation history, so the value read at SkyrimClear noon stands in (SceneEnvironment).</summary>
     private const float AdaptedLuminance = 0.367f;
@@ -499,31 +502,81 @@ internal sealed class CellWalk
             return;
         }
 
-        var image = weather.ImageSpaces is { } isp && !isp.Day.IsNull ? _game.Resolve<IImageSpaceGetter>(isp.Day.FormKey) : null;
+        bool night = Night;
+        System.Drawing.Color At(IWeatherColorGetter c) => night ? c.Night : c.Day;
+        var imageLink = weather.ImageSpaces is { } isp ? (night ? isp.Night : isp.Day) : null;
+        var image = imageLink is { IsNull: false } il ? _game.Resolve<IImageSpaceGetter>(il.FormKey) : null;
         float skyScale = image?.Hdr?.SkyScale ?? 0f;
-        float fogMax = weather.FogDistanceDayMax;
-        var gradient = SkyGradient.FromSkyDome(Tk(weather.HorizonColor.Day), Tk(weather.SkyLowerColor.Day),
-            Tk(weather.SkyUpperColor.Day), Tk(weather.FogFarColor.Day), fogMax, skyScale);
+        float fogMax = night ? weather.FogDistanceNightMax : weather.FogDistanceDayMax;
+        float fogNear = night ? weather.FogDistanceNightNear : weather.FogDistanceDayNear;
+        float fogFar = night ? weather.FogDistanceNightFar : weather.FogDistanceDayFar;
+        float fogPower = night ? weather.FogDistanceNightPower : weather.FogDistanceDayPower;
+        var gradient = SkyGradient.FromSkyDome(Tk(At(weather.HorizonColor)), Tk(At(weather.SkyLowerColor)),
+            Tk(At(weather.SkyUpperColor)), Tk(At(weather.FogFarColor)), fogMax, skyScale);
         // The ambient on an up-facing surface: the directional ambient's Z- colour (the light
         // travelling from the sky down).
-        var ambient = weather.DirectionalAmbientLightingColors?.Day is { } dalc ? Tk(dalc.DirectionalZMinus) : clear.AmbientColor;
+        var dalcSet = weather.DirectionalAmbientLightingColors;
+        var ambient = (night ? dalcSet?.Night : dalcSet?.Day) is { } dalc ? Tk(dalc.DirectionalZMinus) : clear.AmbientColor;
         scene.Environment = new SceneEnvironment(
             Background: gradient.At(20f),
-            SkyColor: Tk(weather.SkyUpperColor.Day),
+            SkyColor: Tk(At(weather.SkyUpperColor)),
             SkyGradient: gradient,
             SunAzimuthDegrees: sun.Value.Azimuth,
             SunElevationDegrees: sun.Value.Elevation,
-            SunColor: Tk(weather.SunlightColor.Day),
+            SunColor: Tk(At(weather.SunlightColor)),
             SunIntensity: image?.Hdr?.SunlightScale ?? 1f,
             AmbientColor: ambient,
-            Fog: weather.FogDistanceDayFar > weather.FogDistanceDayNear
-                ? new DistanceFog(Tk(weather.FogNearColor.Day), Tk(weather.FogFarColor.Day), weather.FogDistanceDayNear,
-                    weather.FogDistanceDayFar, weather.FogDistanceDayPower, fogMax)
+            Fog: fogFar > fogNear
+                ? new DistanceFog(Tk(At(weather.FogNearColor)), Tk(At(weather.FogFarColor)), fogNear, fogFar, fogPower, fogMax)
                 : null,
             ImageSpace: ImageSpaceOf(image));
-        scene.EnvironmentText = $"weather {weather.EditorID} (day; {why}), image space {image?.EditorID ?? "none"}, " +
+        if (BuildSky) scene.Sky = SkyOf(weather, climate, gradient, night, sun.Value);
+        scene.EnvironmentText = $"weather {weather.EditorID} ({(night ? "night" : "day")}; {why}), image space {image?.EditorID ?? "none"}, " +
             $"sun at azimuth {sun.Value.Azimuth:0.#} elevation {sun.Value.Elevation:0.#}" +
             (climate is null ? " (no climate: the clear-day sun)" : $" ({climate.EditorID} at {GameHour:0}:00)");
+    }
+
+    // The weather's cloud layers and the climate's sun and moons, as the sky pass takes them. Moon and
+    // star textures are the vanilla ones (one phase); their placement is a fixed stand-in.
+    private static SkySettings SkyOf(IWeatherGetter weather, IClimateGetter? climate, SkyGradient gradient, bool night,
+        (float Azimuth, float Elevation) sun)
+    {
+        var clouds = new List<SkyCloudLayer>();
+        int n = Math.Min(weather.CloudTextures.Count, weather.Clouds.Count);
+        for (int i = 0; i < n; i++)
+        {
+            var layer = weather.Clouds[i];
+            if (TexturePath(weather.CloudTextures[i]?.GivenPath) is not { } tex || layer.Enabled == false) continue;
+            var color = layer.Colors is { } lc ? Tk(night ? lc.Night : lc.Day) : TK.One;
+            float alpha = layer.Alphas is { } la ? (night ? la.Night : la.Day) : 1f;
+            clouds.Add(new SkyCloudLayer(tex, color, alpha, new OpenTK.Mathematics.Vector2(layer.XSpeed ?? 0f, layer.YSpeed ?? 0f)));
+        }
+        SkySun? skySun = null;
+        string? disc = TexturePath(climate?.SunTexture?.GivenPath), glare = TexturePath(climate?.SunGlareTexture?.GivenPath);
+        if (disc is not null || glare is not null)
+            skySun = new SkySun(disc, glare, Tk(night ? weather.SunColor.Night : weather.SunColor.Day))
+                { Direction = SunDir(sun.Azimuth, sun.Elevation) };
+        var moons = new List<SkyMoon>();
+        if (night && climate is not null)
+        {
+            if (climate.Moons.HasFlag(Climate.Moon.Masser)) moons.Add(new SkyMoon(@"textures\sky\masser_full.dds", 104f, 25f, 20f));
+            if (climate.Moons.HasFlag(Climate.Moon.Secunda)) moons.Add(new SkyMoon(@"textures\sky\secunda_full.dds", 118f, 35f, 8f));
+        }
+        return new SkySettings
+        {
+            Gradient = gradient,
+            Clouds = clouds,
+            Sun = skySun,
+            Moons = moons,
+            Stars = new SkyStars(@"textures\sky\skystars.dds", night ? 1f : 0f),
+        };
+    }
+
+    // The key light's direction for an azimuth / elevation (GlRenderer.SetKeyLight's convention).
+    private static TK SunDir(float azimuthDeg, float elevationDeg)
+    {
+        float az = azimuthDeg * MathF.PI / 180f, el = elevationDeg * MathF.PI / 180f;
+        return new TK(MathF.Cos(el) * MathF.Sin(az), MathF.Sin(el), MathF.Cos(el) * MathF.Cos(az));
     }
 
     private static ImageSpaceFinish? ImageSpaceOf(IImageSpaceGetter? i)

@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `GlRenderer.DrawOverlayCutoutTint(GlMesh mesh, Vector3 color, float alpha, in OverlayContext ctx,
+  float blendAlphaCutoff = 0.5f)` tints a mesh already in the scene with the same depth-tested,
+  translucent look as `DrawOverlayTranslucentTint`, but honours its cut-out: alpha-tested shapes
+  discard below their own `AlphaThreshold`, alpha-blended ones below `blendAlphaCutoff`, so a
+  leaf, grass or moss card is tinted only where its leaves are. Call it from `IRenderOverlay.Draw`.
+  Instanced grass is not drawn (it returns false).
+- `GlRenderer.DrawOverlayTranslucentTint(triangles, color, alpha, colorRanges, bool depthTested)`:
+  with `depthTested: false` the translucent tint blends over everything drawn, showing through
+  whatever is in front as the line pass does. The four-argument overload is unchanged (depth-tested).
+- Distant LOD on a live scene, with no rebuilds:
+  - `GlRenderer.SetLodLoadedCells(IEnumerable<(int X, int Y)> cells)` hides LOD under the loaded
+    cells at draw time (any thread, any frame). LOD built without `LoadedCells` is now uncut and
+    carries each triangle's owner cell; the vertex shaders drop triangles in loaded cells and lower
+    terrain LOD inside the loaded area by 230 model units, as the engine does. LOD built with
+    `LoadedCells` keeps its baked cut, as before.
+  - `GlRenderer.LodVisibleKinds` shows or hides terrain, object, tree and water LOD per frame.
+  - `LiveDistantLod` streams blocks as the camera moves: `Update(eye)` each frame re-selects when
+    the eye has moved, builds new blocks on a worker thread, uploads `MaxUploadsPerFrame` blocks a
+    frame and retires old blocks only once their replacements are resident. `LodStreamPlan` is its
+    GL-free bookkeeping; `DistantLodLoader.ReadSettings` is now public.
+  - The CellDemo's `--live-lod` draws LOD through the draw-time cut.
+- `GlRenderer.Sky` (`SkySettings`) draws the sky behind the scene: the dome's gradient by ray elevation,
+  WTHR cloud layers (`SkyCloudLayer`: texture, colour, alpha, scroll speed; up to 32, scrolled by
+  `GlRenderer.SkyTime`), the sun's disc and glare at the key light (`SkySun`), moons (`SkyMoon`, up
+  to 4) and stars by a 0..1 night visibility (`SkyStars`). Textures are game paths loaded through
+  `SkySettings.LoadTexture`. The sky is composed in linear colour and finished by the image space
+  once. `Sky` null (the default) clears to `ClearColor` exactly as before. The CellDemo's `--sky`
+  and `--hour` draw a weather's sky.
+  Cloud layers fade smoothly to nothing at the horizon over `SkySettings.CloudHorizonFadeDegrees`
+  (default 15), as the vanilla cloud cards' vertex alpha does.
+
 ## 4.0.0
 
 NIFs are now read with ousnius's managed **Nifly** package instead of niflysharp (SWIG bindings

@@ -15,6 +15,10 @@ namespace SkyRender.CellDemo;
 /// --world EDITORID      with --grid: the worldspace of an exterior
 /// --grid X,Y            with --world: the exterior cell at these grid coordinates
 /// --lod, --ring         turn the two toggles on
+/// --sky                 draw the weather's sky (GlRenderer.Sky): dome, clouds, sun, moons, stars
+/// --hour H              exteriors: the game hour (default 12); before 5 or from 21 uses the night colours
+/// --live-lod            with --lod: build the LOD uncut and hide it under the loaded cells at draw
+///                       time (GlRenderer.SetLodLoadedCells) instead of cutting it when it is built
 /// --weather EDITORID    exteriors: this weather instead of the region's or climate's
 /// --eye X,Y,Z           camera position (Skyrim units, Z up), with --yaw / --pitch in degrees
 ///                       (yaw 0 = north, clockwise; pitch positive looks down) and --fov (vertical)
@@ -61,6 +65,9 @@ internal sealed class StartupOptions
     public (int X, int Y)? Grid { get; private set; }
     public string? Weather { get; private set; }
     public bool Lod { get; private set; }
+    public bool LiveLod { get; private set; }
+    public bool Sky { get; private set; }
+    public float Hour { get; private set; } = 12f;
     public bool Ring { get; private set; }
     public System.Numerics.Vector3? Eye { get; private set; }
     public float Yaw { get; private set; }
@@ -108,6 +115,9 @@ internal sealed class StartupOptions
                     break;
                 case "--weather": o.Weather = Next(); break;
                 case "--lod": o.Lod = true; break;
+                case "--sky": o.Sky = true; break;
+                case "--hour": o.Hour = float.Parse(Next(), inv); break;
+                case "--live-lod": o.Lod = true; o.LiveLod = true; break;
                 case "--ring": o.Ring = true; break;
                 case "--eye":
                     var e = Next().Split(',');

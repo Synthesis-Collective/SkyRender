@@ -25,6 +25,19 @@ public sealed class LodMeshPart
     public int Cut { get; init; }
     /// <summary>Terrain only: vertices lowered under the loaded cells (see <see cref="LodMeshBuilder.TerrainSink"/>).</summary>
     public int Sunk { get; init; }
+    /// <summary>Built with no <see cref="LoadedCells"/>: nothing is cut or sunk in the geometry, and
+    /// <see cref="CellOwners"/> lets the renderer hide it under its loaded cells at draw time
+    /// (<see cref="GlRenderer.SetLodLoadedCells"/>).</summary>
+    public bool LiveCut => CellOwners is not null;
+    /// <summary>For <see cref="LiveCut"/> parts: each vertex's owner cell, two floats (cell X, Y) per
+    /// vertex in <see cref="Data"/> order. All three vertices of a triangle share their triangle's owner:
+    /// for objects and water the cell of its segment (level 4) or of its centre; for trees the cell the
+    /// instance stands in; for terrain the one cell its footprint lies in, or
+    /// <see cref="LodMeshBuilder.NoOwner"/> when it spans several. Null for parts cut when built.</summary>
+    public float[]? CellOwners { get; init; }
+    /// <summary>Terrain: how far a vertex strictly inside the loaded area is lowered, world units
+    /// (<see cref="LodMeshBuilder.TerrainSink"/> × the shape's scale).</summary>
+    public float TerrainSinkDepth { get; init; }
 }
 
 /// <summary>
@@ -55,6 +68,10 @@ public static class LodMeshBuilder
     /// <summary>How far the engine lowers LOD terrain under the loaded cells, in model units.</summary>
     public const float TerrainSink = 230f;
 
+    /// <summary>The <see cref="LodMeshPart.CellOwners"/> value of a terrain triangle that spans several
+    /// cells: no cell, so it is never dropped (only sunk where its vertices are inside the loaded area).</summary>
+    public const float NoOwner = -1_000_000f;
+
     /// <summary>A terrain LOD shape, placed at its block and cut under the loaded cells. Null when
     /// nothing is left.</summary>
     public static LodMeshPart? BuildTerrain(LodBlock block, LodShape shape, LoadedCells? loaded)
@@ -73,6 +90,7 @@ public static class LodMeshBuilder
                 if (loaded.IsInterior(world[i].X, world[i].Y)) { sunk[i] = true; sunkCount++; }
 
         var keep = new List<int>(shape.Indices.Length);
+        List<(float, float)>? owners = loaded is null ? new() : null;
         int cut = 0;
         for (int t = 0; t + 2 < shape.Indices.Length; t += 3)
         {
@@ -80,13 +98,14 @@ public static class LodMeshBuilder
             if (loaded is { Count: > 0 } && Covered(loaded, world[a], world[b], world[c]))
             { cut++; continue; }
             keep.Add(a); keep.Add(b); keep.Add(c);
+            owners?.Add(SingleCell(world[a], world[b], world[c]));
         }
         if (keep.Count == 0) return null;
 
         var placed = new Vector3[n];
         for (int i = 0; i < n; i++) placed[i] = sunk[i] ? world[i] - new Vector3(0f, 0f, sink) : world[i];
         var data = Pack($"lod-terrain:{block.Level}.{block.X}.{block.Y}:{shape.Name}", placed, normals, shape.Uvs,
-            null, null, keep);
+            null, null, keep, null, owners, out var cellOwners);
         return new LodMeshPart
         {
             Block = block, Data = data,
@@ -95,6 +114,7 @@ public static class LodMeshBuilder
             DoubleSided = shape.DoubleSided,
             HasSpecular = false,   // the engine's LOD landscape shader sets glossiness 0
             Cut = cut, Sunk = sunkCount,
+            CellOwners = cellOwners, TerrainSinkDepth = sink,
         };
     }
 
@@ -109,12 +129,15 @@ public static class LodMeshBuilder
         int triCount = shape.Indices.Length / 3;
 
         var dropTri = CutByCell(block, world, shape.Indices, shape.Segments, loaded, out int cut);
+        var owner = loaded is null ? OwnerCells(block, world, shape.Indices, shape.Segments) : null;
 
         var keep = new List<int>(shape.Indices.Length);
+        List<(float, float)>? owners = owner is null ? null : new();
         for (int t = 0; t < triCount; t++)
         {
             if (dropTri[t]) continue;
             keep.Add(shape.Indices[t * 3]); keep.Add(shape.Indices[t * 3 + 1]); keep.Add(shape.Indices[t * 3 + 2]);
+            owners?.Add(owner![t]);
         }
         if (keep.Count == 0) return null;
 
@@ -131,7 +154,7 @@ public static class LodMeshBuilder
             for (int i = 0; i < colors.Length; i++) colors[i].W = 1f;
         }
         var data = Pack($"lod-objects:{block.Level}.{block.X}.{block.Y}:{shape.Name}", world, normals, shape.Uvs,
-            shape.Tangents, shape.Bitangents, keep, colors);
+            shape.Tangents, shape.Bitangents, keep, colors, owners, out var cellOwners);
         return new LodMeshPart
         {
             Block = block, Data = data,
@@ -142,6 +165,7 @@ public static class LodMeshBuilder
             HasSpecular = shape.HasSpecular,
             HasVertexColors = colors is not null,
             Cut = cut,
+            CellOwners = cellOwners,
         };
     }
 
@@ -162,7 +186,9 @@ public static class LodMeshBuilder
         for (int i = 0; i < n; i++) world[i] = shape.Positions[i] + origin;
         int triCount = shape.Indices.Length / 3;
         var dropTri = CutByCell(block, world, shape.Indices, shape.Segments, loaded, out int cut);
+        var owner = loaded is null ? OwnerCells(block, world, shape.Indices, shape.Segments) : null;
         var keep = new List<int>(shape.Indices.Length);
+        List<(float, float)>? owners = owner is null ? null : new();
         for (int t = 0; t < triCount; t++)
         {
             if (dropTri[t]) continue;
@@ -170,6 +196,7 @@ public static class LodMeshBuilder
             // Wound so the face points up, whichever way the file winds it.
             if (Vector3.Cross(world[b] - world[a], world[c] - world[a]).Z < 0f) (b, c) = (c, b);
             keep.Add(a); keep.Add(b); keep.Add(c);
+            owners?.Add(owner![t]);
         }
         if (keep.Count == 0) return null;
         var normals = new Vector3[n];
@@ -182,12 +209,13 @@ public static class LodMeshBuilder
             uvs[i] = new Vector2(world[i].X, world[i].Y);
         }
         var data = Pack($"lod-water:{block.Level}.{block.X}.{block.Y}:{shape.Name}", world, normals, uvs,
-            tangents, bitangents, keep);
+            tangents, bitangents, keep, null, owners, out var cellOwners);
         return new LodMeshPart
         {
             Block = block with { Kind = LodKind.Water }, Data = data,
             DoubleSided = true,
             Cut = cut,
+            CellOwners = cellOwners,
         };
     }
 
@@ -224,6 +252,42 @@ public static class LodMeshBuilder
         return dropTri;
     }
 
+    // Each triangle's owner cell, by the rule CutByCell cuts with: its segment's cell in a level-4
+    // BSSubIndexTriShape (a triangle in no segment: its centre's), otherwise its centre's cell.
+    private static (float, float)[] OwnerCells(LodBlock block, Vector3[] world, int[] indices,
+        IReadOnlyList<(int FirstTriangle, int TriangleCount)> segments)
+    {
+        int triCount = indices.Length / 3;
+        var owner = new (float, float)[triCount];
+        var set = new bool[triCount];
+        if (block.Level == 4 && segments.Count > 0 && segments.Count <= 16)
+            for (int k = 0; k < segments.Count; k++)
+            {
+                var (first, count) = segments[k];
+                for (int t = Math.Max(0, first); t < Math.Min(triCount, first + count); t++)
+                    if (!set[t]) { owner[t] = (block.X + k / 4, block.Y + k % 4); set[t] = true; }
+            }
+        for (int t = 0; t < triCount; t++)
+        {
+            if (set[t]) continue;
+            var c = (world[indices[t * 3]] + world[indices[t * 3 + 1]] + world[indices[t * 3 + 2]]) / 3f;
+            owner[t] = (MathF.Floor(c.X / TerrainCell.CellSize), MathF.Floor(c.Y / TerrainCell.CellSize));
+        }
+        return owner;
+    }
+
+    // The one cell a triangle's footprint lies in (as LoadedCells.Covers reads it), or NoOwner.
+    private static (float, float) SingleCell(Vector3 a, Vector3 b, Vector3 c)
+    {
+        const float eps = 1e-3f;
+        float x0 = MathF.Min(a.X, MathF.Min(b.X, c.X)) / TerrainCell.CellSize, x1 = MathF.Max(a.X, MathF.Max(b.X, c.X)) / TerrainCell.CellSize;
+        float y0 = MathF.Min(a.Y, MathF.Min(b.Y, c.Y)) / TerrainCell.CellSize, y1 = MathF.Max(a.Y, MathF.Max(b.Y, c.Y)) / TerrainCell.CellSize;
+        float cx0 = MathF.Floor(x0 + eps), cx1 = MathF.Floor(x1 - eps), cy0 = MathF.Floor(y0 + eps), cy1 = MathF.Floor(y1 - eps);
+        if (cx1 < cx0) cx1 = cx0;
+        if (cy1 < cy0) cy1 = cy0;
+        return cx0 == cx1 && cy0 == cy1 ? (cx0, cy0) : (NoOwner, NoOwner);
+    }
+
     /// <summary>Alpha threshold for tree billboards: 128/255, the alpha threshold xEdit's LOD
     /// generator prepares the atlas against (iDefaultAlphaThreshold).</summary>
     public const float TreeAlphaThreshold = 128f / 255f;
@@ -244,6 +308,7 @@ public static class LodMeshBuilder
         var nrm = new List<Vector3>();
         var uv = new List<Vector2>();
         var idx = new List<int>();
+        List<(float, float)>? owners = loaded is null ? new() : null;
         int cut = 0;
         foreach (var (typeIndex, instances) in groups)
         {
@@ -272,15 +337,21 @@ public static class LodMeshBuilder
                     for (int k = 0; k < 4; k++) nrm.Add(normal);
                     idx.Add(b); idx.Add(b + 1); idx.Add(b + 2);
                     idx.Add(b); idx.Add(b + 2); idx.Add(b + 3);
+                    if (owners is not null)
+                    {
+                        var cell = (MathF.Floor(inst.Position.X / TerrainCell.CellSize), MathF.Floor(inst.Position.Y / TerrainCell.CellSize));
+                        owners.Add(cell); owners.Add(cell);
+                    }
                 }
             }
         }
         if (idx.Count == 0) return null;
         var data = Pack($"lod-trees:{block.Level}.{block.X}.{block.Y}", pos.ToArray(), nrm.ToArray(), uv.ToArray(),
-            null, null, idx);
+            null, null, idx, null, owners, out var cellOwners);
         return new LodMeshPart
         {
             Block = block, Data = data,
+            CellOwners = cellOwners,
             DiffusePath = atlasPath,
             AlphaTest = true, AlphaThreshold = TreeAlphaThreshold,
             DoubleSided = true,
@@ -312,16 +383,48 @@ public static class LodMeshBuilder
     // kept triangles use.
     private static WorldMeshData Pack(string name, Vector3[] positions, Vector3[] normals, Vector2[] uvs,
         Vector3[]? tangents, Vector3[]? bitangents, List<int> keptIndices, Vector4[]? colors = null)
+        => Pack(name, positions, normals, uvs, tangents, bitangents, keptIndices, colors, null, out _);
+
+    // As above; with triOwners (one per kept triangle) a vertex shared by triangles of different
+    // owner cells is split, so every vertex has one owner, written to cellOwners (two floats each).
+    private static WorldMeshData Pack(string name, Vector3[] positions, Vector3[] normals, Vector2[] uvs,
+        Vector3[]? tangents, Vector3[]? bitangents, List<int> keptIndices, Vector4[]? colors,
+        List<(float X, float Y)>? triOwners, out float[]? cellOwners)
     {
-        var remap = new int[positions.Length];
-        Array.Fill(remap, -1);
         var order = new List<int>();
         var indices = new int[keptIndices.Count];
-        for (int i = 0; i < keptIndices.Count; i++)
+        List<(float X, float Y)>? vertexOwners = null;
+        if (triOwners is null)
         {
-            int v = keptIndices[i];
-            if (remap[v] < 0) { remap[v] = order.Count; order.Add(v); }
-            indices[i] = remap[v];
+            var remap = new int[positions.Length];
+            Array.Fill(remap, -1);
+            for (int i = 0; i < keptIndices.Count; i++)
+            {
+                int v = keptIndices[i];
+                if (remap[v] < 0) { remap[v] = order.Count; order.Add(v); }
+                indices[i] = remap[v];
+            }
+        }
+        else
+        {
+            vertexOwners = new();
+            var remap = new Dictionary<(int, float, float), int>();
+            for (int i = 0; i < keptIndices.Count; i++)
+            {
+                int v = keptIndices[i];
+                var o = triOwners[i / 3];
+                if (!remap.TryGetValue((v, o.X, o.Y), out int r))
+                {
+                    r = order.Count; remap[(v, o.X, o.Y)] = r; order.Add(v); vertexOwners.Add(o);
+                }
+                indices[i] = r;
+            }
+        }
+        cellOwners = null;
+        if (vertexOwners is not null)
+        {
+            cellOwners = new float[vertexOwners.Count * 2];
+            for (int k = 0; k < vertexOwners.Count; k++) { cellOwners[k * 2] = vertexOwners[k].X; cellOwners[k * 2 + 1] = vertexOwners[k].Y; }
         }
         var vertices = new float[order.Count * Stride];
         var yup = new Vector3[order.Count];
