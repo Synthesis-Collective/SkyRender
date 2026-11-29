@@ -401,6 +401,11 @@ public class GlMesh : IDisposable
     public float AlphaThreshold { get; set; }
     public float GreyscaleToPaletteScale { get; set; } = 1f;
     public Vector3 TintColor { get; set; } = Vector3.One;
+    /// <summary>Minimum channel of the tint a hair texture was authored for, which the shader's
+    /// neutral-white hair albedo compensation judges by; negative = judge by <see cref="TintColor"/>.
+    /// Set by a host that replaces a hair shape's baked tint (a worn wig recolored like RaceMenu
+    /// does); see SkyRender.Character's HairAlbedoNeutrality.</summary>
+    public float HairAuthoredTintMin { get; set; } = -1f;
     // Default glossiness / specular tuned for skin (the common case for a mesh whose NIF
     // carries no explicit values). The
     // pre-2.5.9 defaults (80f / 1f) produced overly tight, plastic-looking

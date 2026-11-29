@@ -505,6 +505,10 @@ uniform float alpha_threshold;
 uniform float material_alpha;
 uniform float greyscaleToPaletteScale;
 uniform vec3 tint_color;
+// Minimum channel of the tint a hair texture was AUTHORED for (its baked hairTintColor), set
+// when the host replaced that tint (a worn wig recolored like RaceMenu does). Negative = judge
+// the hair albedo compensation by tint_color, as before.
+uniform float hair_authored_tint_min;
 uniform float materialGlossiness;
 uniform float materialSpecularStrength;
 uniform vec3 specularColor;
@@ -997,12 +1001,24 @@ void main()
     // auburn, warm blonde) has a low min channel and is exempt, so the dark-tint
     // replacers and blondes are untouched. Runs after the tint multiply so it acts
     // on the effective albedo.
+    // Judged by the tint the texture was authored for when the host replaced it: a wig painted
+    // for white is just as bright under a recolor, so it keeps the compensation.
     if (is_hair_tint && u_hairAlbedoCompensate > 0.0) {
-        float tintNeutral = min(min(tint_color.r, tint_color.g), tint_color.b);
+        float tintNeutral = hair_authored_tint_min >= 0.0
+            ? hair_authored_tint_min
+            : min(min(tint_color.r, tint_color.g), tint_color.b);
         float w = smoothstep(0.60, 0.95, tintNeutral) * u_hairAlbedoCompensate;
-        baseColor.rgb = mix(baseColor.rgb,
-                            pow(max(baseColor.rgb, vec3(0.0)), vec3(2.2)),
-                            clamp(w, 0.0, 1.0));
+        vec3 compensated;
+        if (hair_authored_tint_min >= 0.0) {
+            // Recolored: only the texture was painted too bright, so linearize the albedo and
+            // keep the recolor a plain multiplier. Linearizing the product would apply the
+            // curve to the tint too and darken the recolored hair twice.
+            vec3 safeTint = max(tint_color, vec3(1e-4));
+            compensated = pow(max(baseColor.rgb / safeTint, vec3(0.0)), vec3(2.2)) * tint_color;
+        } else {
+            compensated = pow(max(baseColor.rgb, vec3(0.0)), vec3(2.2));
+        }
+        baseColor.rgb = mix(baseColor.rgb, compensated, clamp(w, 0.0, 1.0));
     }
 
     // Detail map overlay (applied before face tint, matching NifSkope order)

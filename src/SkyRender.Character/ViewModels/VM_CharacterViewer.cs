@@ -3425,6 +3425,10 @@ public partial class VM_CharacterViewer : ViewerVm
                 outHairTint = true; outHairR = tR; outHairG = tG; outHairB = tB;
                 mesh.DiffuseTexture = textureManager.LoadTexture(hairDiffuse);
                 mesh.TintColor = new System.Numerics.Vector3(tR, tG, tB);
+                // The hair albedo compensation judges by the tint the texture was painted for,
+                // not by a worn-hair recolor that replaced it (see HairAlbedoNeutrality).
+                mesh.HairAuthoredTintMin = HairAlbedoNeutrality.AuthoredTintMin(
+                    b.HairTintColor, wornHairSlotTint.HasValue);
 
                 string tintSrc = wornHairSlotTint.HasValue
                     ? "worn hair-slot tint from " +

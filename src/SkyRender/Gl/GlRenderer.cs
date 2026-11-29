@@ -3383,6 +3383,7 @@ public class GlRenderer : IDisposable
         _shader.SetFloat("u_depthBias", mesh.DepthBias);
         _shader.SetFloat("greyscaleToPaletteScale", mesh.GreyscaleToPaletteScale);
         _shader.SetVector3("tint_color", mesh.TintColor.X, mesh.TintColor.Y, mesh.TintColor.Z);
+        _shader.SetFloat("hair_authored_tint_min", mesh.HairAuthoredTintMin);
         _shader.SetFloat("materialGlossiness", mesh.MaterialGlossiness);
         _shader.SetFloat("materialSpecularStrength", mesh.MaterialSpecularStrength);
         _shader.SetVector3("specularColor", mesh.SpecularColor.X, mesh.SpecularColor.Y, mesh.SpecularColor.Z);
