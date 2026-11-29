@@ -4283,10 +4283,10 @@ public partial class VM_CharacterViewer : ViewerVm
                 ref isHairTint, ref hairR, ref hairG, ref hairB,
                 ref isFaceTint, ref faceTintPath,
                 allowEyeNameMatching: false,
-                // An outfit-carried wig arrives through this channel instead of
-                // HairMeshPath; it is just as much a worn hair-slot item.
-                isWornHairSlotItem: ov.Kind == MeshOverrideKind.Hair ||
-                                    string.Equals(ov.Key, "Hair", StringComparison.OrdinalIgnoreCase));
+                // An outfit- or skin-carried wig arrives through this channel
+                // instead of HairMeshPath, as Armor or Headgear on slot 31/41; it
+                // is just as much a worn hair-slot item (see the property).
+                isWornHairSlotItem: ov.IsWornHairSlotItem);
 
             _textureApplyInfoByMesh[glMesh] = new TextureApplyInfo(
                 new Dictionary<int, string>(effectiveTextures),

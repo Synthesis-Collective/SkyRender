@@ -76,6 +76,24 @@ public sealed record MeshOverride
     /// otherwise <see cref="BipedSlots"/>.</summary>
     public int EffectiveHidesSlots => HidesSlots ?? BipedSlots;
 
+    /// <summary>The worn hair slots RaceMenu's shipped ini tints: 31 Hair and
+    /// 41 LongHair (<c>uTintHairSlot = 2050</c>).</summary>
+    public const int WornHairSlotsMask = (1 << (31 - 30)) | (1 << (41 - 30));
+
+    /// <summary>Whether this override is a WORN hair-slot item, which RaceMenu
+    /// recolors in game (so <see cref="ResolvedNpcMeshPaths.WornHairSlotTintRgb"/>
+    /// applies to its hair-tint shapes): a <see cref="MeshOverrideKind.Hair"/>
+    /// override, one keyed "Hair", or any override occupying slot 31 or 41.
+    /// The slot test is what a host's outfit- or skin-carried wig matches: it
+    /// arrives as <see cref="MeshOverrideKind.Armor"/> or
+    /// <see cref="MeshOverrideKind.Headgear"/> (that kind sets its draw order and
+    /// hiding) under a key of its own. Only shapes with the HairTint shader are
+    /// tinted, so a hood on slot 31 is unaffected.</summary>
+    public bool IsWornHairSlotItem =>
+        Kind == MeshOverrideKind.Hair ||
+        string.Equals(Key, "Hair", System.StringComparison.OrdinalIgnoreCase) ||
+        (BipedSlots & WornHairSlotsMask) != 0;
+
     /// <summary>Tint-default / draw-order / hide-rule selector. Default
     /// <see cref="MeshOverrideKind.Skin"/> suits an auxiliary skin mesh.</summary>
     public MeshOverrideKind Kind { get; init; } = MeshOverrideKind.Skin;
