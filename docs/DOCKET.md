@@ -96,13 +96,63 @@ it; the tool's word is not enough.
 
 ### 9. Optional texture-size cap that reads only the mips it needs *(lead 25)*
 - **Now:** there is no resolution cap. Uploads take the full chain from level 0. `DdsMipPolicy`
-  only decides whether authored mips are used.
-- **Change:** a cap setting; `CompressedDds.Read` skips mip levels above it, both when reading
-  and when uploading.
-- **Test:** `TextureUploadDiagnostic` bytes read, upload time and VRAM for a 50-NPC prewarm,
-  capped against uncapped, plus pixel comparison of 750 px portraits (should be near-identical).
-- **Worth:** medium for batch portrait renders and big world scenes; it is a new setting, so
-  default off.
+  only decides whether authored mips are used. Lead 24 (upload blocks as they are) is already the
+  default; see "Lead verdicts" below.
+- **Sizes (2026-11-27, headers of the 887 2D DDS a Riverwood 3 x 3 + LOD load extracted,
+  `%TEMP%\SkyRender.CellDemo\extracted`; that load reported 890 textures):** 568 are BC and
+  hold 518 MiB of blocks with their authored mips; 316 are uncompressed terrain LOD tiles
+  (135 MiB as RGBA8). The same BC set decoded to RGBA8 with a full chain would be 2,343 MiB on the
+  GPU, plus 1,757 MiB of level-0 BGRA in `AssetCache`'s pixel LRU if its budget allows. With a cap
+  the BC blocks become 390 MiB at 2048, 232 MiB at 1024 and 86 MiB at 512; bytes read from disk
+  drop by the same amount. 63 textures are 2048 or larger and carry most of the saving.
+- **Measured (2026-11-27, one run per case under an exclusive machine hold, CellDemo 1280 x 720,
+  `C:\hc-runs\2026-11-27-skyrender-texmem\out`):**
+
+  | Case | Texture bytes uploaded | Texture read+parse / upload / decode | Upload stage | Load | Peak private |
+  | --- | --- | --- | --- | --- | --- |
+  | Bannered Mare, default | 259 + 11 MiB | 111 / 348 / 64 ms | 2.2 s | 3.9 s | 1,916 MiB |
+  | Bannered Mare, `decoded` | 1,270 MiB | — / 874 / 1,887 ms | 4.8 s | 6.0 s | 4,191 MiB |
+  | Whiterun 5,-2 3 x 3, default | 516 + 15 MiB | 223 / 651 / 34 ms | 4.0 s | 6.0 s | 2,706 MiB |
+  | Whiterun 5,-2 3 x 3, `decoded` | 2,560 MiB | — / 1,288 / 3,319 ms | 7.3 s | 9.3 s | 7,566 MiB |
+
+  So the default route uses about 5x less texture memory, 2.2 to 2.8x less peak private memory
+  and 1.5x shorter loads than decoding. Each case ran once, in table order, so the first carries
+  any cold-cache cost; the memory figures do not depend on that. This is CellDemo only; what
+  viewprobe saves is for SkyWright to measure (handoff
+  `SkyWright/_claude/Handoffs/Tasks/2026-11-27-skywright-compressed-texture-adoption.md`).
+- **Change:** a cap setting; `CompressedDds.ReadCore` seeks past the levels above it, both when
+  reading and when uploading (level 0 becomes the first kept level).
+- **Test:** `TextureUploadDiagnostic` bytes read and upload time, process peak private bytes and
+  `GL_NVX_gpu_memory_info` for the Riverwood load above and a 50-NPC prewarm, capped against
+  uncapped, plus pixel comparison of 750 px portraits (should be near-identical) and of one
+  CellDemo still at 1280 x 720.
+- **Worth:** medium: about 25 % less texture memory and read at 2048, 55 % at 1024, for one cell.
+  Small next to lead 24, which the default route already has. A new setting, so default off.
+
+### 9a. Read compressed DDS off the GL thread *(lead 26, adapted)*
+- **Now:** `GlTextureManager.LoadTexture` calls `AssetCache.ReadCompressedDds` on the GL thread,
+  so each texture's file read and header parse happen in the upload slice. CellDemo's worker only
+  resolves and extracts the paths. The Riverwood load above spent 4,785 ms in its upload stage
+  for 890 textures (`celldemo.log`, 2026-11-23), against 4,445 ms to find them.
+- **Change:** let a host prepare `CompressedDds` payloads on a worker and hand them to the
+  manager, which only calls `CompressedTexImage2D`. Bound the queue by bytes so a large cell does
+  not hold all its blocks in RAM at once.
+- **Measured (2026-11-27, table in item 9):** in the Whiterun 3 x 3 load, texture read+parse took
+  223 ms and texture upload 651 ms of a 3,970 ms upload stage; in the Bannered Mare, 111 and
+  348 ms of 2,219 ms. Textures are about a fifth of the stage, so the rest (meshes, grass, the
+  per-frame slicing) is not attributed: the stage timer counts elapsed time across frame slices,
+  so it includes the time between slices as well as mesh and grass uploads.
+- **Worth:** low: moving the read saves about 0.1 to 0.2 s a cell. Parked; no CellDemo work
+  before SkyWright's release (Piranha, 2026-11-27).
+
+### 9b. Upload uncompressed DDS without Pfim
+- **Now:** an uncompressed DDS (316 of the Riverwood load's textures, all terrain LOD tiles)
+  takes the decoded route: Pfim, a BGRA copy kept in the pixel LRU, and generated mips.
+- **Change:** upload B8G8R8A8 / B8G8R8X8 payloads and their authored mips directly, like the
+  block route, and skip the LRU copy.
+- **Test:** the same Riverwood load: upload time and private bytes before and after; pixel
+  comparison of a `--lod` still.
+- **Worth:** small to medium: about 100 MiB of RAM and the decode time for LOD-heavy views.
 
 ## Map tiles
 
@@ -180,6 +230,62 @@ host"); the measurements, on a slow and on a healthy compositor, are in
   desktop session; a real mouse and keyboard (the bench posts window messages, which skip the
   system's own input queue and its coalescing of mouse moves).
 - **Test:** the same `matrix.sh` on each, plus one run by hand with the frame log on.
+
+## CellDemo host
+
+The library leaves record reading to hosts; these are gaps in the sample host, which viewprobe and
+the Workbench copy.
+
+### 18. Off-by-default lights *(lead 20)*
+- **Now:** `CellWalk` adds every LIGH reference with a radius and fade (`CellWalk.cs` ~602). It
+  reads the negative and shadow flags, not whether the light starts off.
+- **Test:** find the LIGH flag for "off by default" in Mutagen's `Light.Flag` and UESP, count
+  Skyrim.esm lights that set it, and compare one such interior with the game.
+- **Worth:** small; a light that is off in game shows as a lit pool.
+
+### 19. Alternate textures on placed objects *(lead 16)*
+- **Now:** `CellWalk` ignores a base object's MODS, so a static with alternate textures draws
+  its NIF's own. SkyRender.Character has `AlternateTextureMatching` for actors.
+- **Test:** count Skyrim.esm STAT/ACTI/FURN records with alternate textures; render one cell
+  that places several.
+- **Worth:** low-medium, depending on the count. The lead's grouping bug does not apply until
+  this exists; when it does, key meshes by (model, alternate-texture set).
+
+## Lead verdicts (2026-11-27)
+
+Every lead in the handoff, checked against the source at `5250674`. *Docket* means an item above.
+
+| Lead | Verdict | Where |
+| --- | --- | --- |
+| 1 vertex colours gated on SLSF2 | not done | docket 1 |
+| 2 slot-2 glow vs rim mask | not done (glow gate lacks type 2) | docket 2 |
+| 3 env map, MLP | done (mask fallback); MLP not done | `basic.frag` ~1459; docket 6 |
+| 4 model-space normals, alpha mask | done | `NifMeshBuilder` `SLSF1_ModelSpaceNormals`; `basic.frag` ~1267 |
+| 5 palette clamp, no mips | done for effect palettes (clamped, `textureLod` 0) | `basic.frag` `effectPalette` |
+| 6 UV scale/offset | done, both shaders | `NifMaterialBinder` ~183; `GlRenderer` ~3399 |
+| 7 soft falloff depth | done | `NifMaterialBinder.ApplyEffectMaterial` |
+| 8 flame UV controllers | not done, parked (stills are static) | Parked |
+| 9 fxglowENB black | unverified, parked | Parked |
+| 10 root transform ignored | done | `ReferencePlacement.ReadRootTransform` |
+| 11 NiSwitchNode / NiLODNode | not done | docket 3 |
+| 12 NiTriShapeData order, strips | moot: Nifly reads it | `NifAccess` |
+| 13 skin bind | done differently: bone world × inverse bind, cached, mesh-NIF bone fallback, checked on the NPC corpus | RENDERING_PIPELINE "Skinning"; CHARACTER_PIPELINE ~114 |
+| 14 AttachLight | not done | docket 7 |
+| 15 static collection parts | not applicable as far as checked: CellDemo reads no SCOL; Skyrim SE ships few or none. Revisit if a mod needs it | — |
+| 16 MODS draw groups | not done (MODS ignored for placed objects) | docket 19 |
+| 17 terrain layers, vertex colour | over-chain and per-quadrant base done; 8-layer cap and VCLR form open | docket 5 |
+| 18 repeat 12 per cell | done differently: 12 per quadrant, checked in game | `TerrainBuildOptions.TextureRepeat` |
+| 19 interior template, int32 rotation, fog | template and per-field inherit done in CellDemo via Mutagen (typed fields, so no byte offsets); far ≤ near open | `CellWalk` ~543; docket 4 |
+| 20 LIGH falloff, flags, XRDS | falloff 1 − (d/r)², negative, XRDS done; off-by-default open; flicker/pulse not for stills | `basic.frag` ~48; `CellWalk` ~602; docket 18 |
+| 21 water chain, DNAM | cell → worldspace done; then a built-in default colour, not DefaultWater; placed water activators not checked | `CellWalk` ~379 |
+| 22 still weather | done differently: region weather by chance, then climate by chance, then SkyrimClear | `CellWalk` ~449 |
+| 23 particles | not done, parked (particle systems dropped) | Parked |
+| 24 upload BC as is | **done**, default since 2026-10-25: BC1–5 and BC7 with authored mips | `GlCompressedTexture`; RENDERING_PIPELINE "DDS upload policy" |
+| 25 read only needed mips | not done | docket 9 |
+| 26 BSA extraction cost | partly: extraction on a worker, served from memory since 3.1.0; DDS read still on the GL thread | docket 9a |
+| 27 shadow update rate | not done; proposed as a cache key, not a timer | docket 8 |
+| 28 particle budgets | not done, parked with 23 | Parked |
+| 29 refuted guesses | noted; nothing to do | — |
 
 ## Parked
 
