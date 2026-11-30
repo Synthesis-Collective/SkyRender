@@ -549,7 +549,8 @@ internal sealed class CellWalk
             if (TexturePath(weather.CloudTextures[i]?.GivenPath) is not { } tex || layer.Enabled == false) continue;
             var color = layer.Colors is { } lc ? Tk(night ? lc.Night : lc.Day) : TK.One;
             float alpha = layer.Alphas is { } la ? (night ? la.Night : la.Day) : 1f;
-            clouds.Add(new SkyCloudLayer(tex, color, alpha, new OpenTK.Mathematics.Vector2(layer.XSpeed ?? 0f, layer.YSpeed ?? 0f)));
+            // Layer i is drawn on card i of meshes\sky\clouds.nif (GlScene loads the cards).
+            clouds.Add(new SkyCloudLayer(tex, color, alpha, new OpenTK.Mathematics.Vector2(layer.XSpeed ?? 0f, layer.YSpeed ?? 0f)) { Card = i });
         }
         SkySun? skySun = null;
         string? disc = TexturePath(climate?.SunTexture?.GivenPath), glare = TexturePath(climate?.SunGlareTexture?.GivenPath);

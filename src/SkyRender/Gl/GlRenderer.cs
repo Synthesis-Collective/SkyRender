@@ -37,6 +37,7 @@ public class GlRenderer : IDisposable
     private GlShaderProgram? _skyShader;
     private GlShaderProgram? _skyCompositeShader;
     private GlShaderProgram? _skyCloudShader;
+    private GlShaderProgram? _skyCardShader;
     private GlShaderProgram? _shadowShader;
     private int _debugVao;
 
@@ -1266,6 +1267,7 @@ public class GlRenderer : IDisposable
         _skyShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "sky.frag");
         _skyCompositeShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "sky_composite.frag");
         _skyCloudShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "sky_cloud.frag");
+        _skyCardShader = GlShaderProgram.Load(shaderDirectory, "sky_cloud_card.vert", "sky_cloud_card.frag");
 
         // Shadow-depth shader — reads position + texcoords (locations 0, 2)
         // from the standard mesh VAO, transforms by u_lightViewProj, and
@@ -2650,33 +2652,117 @@ public class GlRenderer : IDisposable
         GL.BindTexture(TextureTarget.Texture2D, texture);
     }
 
-    // The cloud layers, in order, each blended over the sky buffer (destination alpha kept at 1).
+    // Cloud cards (SkySettings.CloudCards) in one vertex / index buffer: position (3), uv (2), alpha (1).
+    private int _skyCardVao = -1, _skyCardVbo = -1, _skyCardEbo = -1;
+    private SkyCloudCards? _skyCardSource;
+    private (int FirstIndex, int Count)[] _skyCardRanges = [];
+
+    // Uploads the cards once per SkyCloudCards instance. False when they hold no triangle.
+    private bool EnsureSkyCards(SkyCloudCards cards)
+    {
+        if (ReferenceEquals(cards, _skyCardSource) && _skyCardVao != -1) return true;
+        var vertices = new List<float>();
+        var indices = new List<int>();
+        var ranges = new (int, int)[cards.Cards.Count];
+        for (int c = 0; c < cards.Cards.Count; c++)
+        {
+            var card = cards.Cards[c];
+            int baseVertex = vertices.Count / 6;
+            ranges[c] = (indices.Count, card.Indices.Count);
+            foreach (var v in card.Vertices)
+            {
+                vertices.Add(v.Position.X); vertices.Add(v.Position.Y); vertices.Add(v.Position.Z);
+                vertices.Add(v.Uv.X); vertices.Add(v.Uv.Y); vertices.Add(v.Alpha);
+            }
+            foreach (int i in card.Indices) indices.Add(baseVertex + i);
+        }
+        if (indices.Count == 0) return false;
+        if (_skyCardVao == -1)
+        {
+            _skyCardVao = GL.GenVertexArray();
+            _skyCardVbo = GL.GenBuffer();
+            _skyCardEbo = GL.GenBuffer();
+        }
+        GL.BindVertexArray(_skyCardVao);
+        GL.BindBuffer(BufferTarget.ArrayBuffer, _skyCardVbo);
+        GL.BufferData(BufferTarget.ArrayBuffer, vertices.Count * sizeof(float), vertices.ToArray(), BufferUsageHint.StaticDraw);
+        GL.BindBuffer(BufferTarget.ElementArrayBuffer, _skyCardEbo);
+        GL.BufferData(BufferTarget.ElementArrayBuffer, indices.Count * sizeof(int), indices.ToArray(), BufferUsageHint.StaticDraw);
+        const int stride = 6 * sizeof(float);
+        GL.EnableVertexAttribArray(0);
+        GL.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, 0);
+        GL.EnableVertexAttribArray(1);
+        GL.VertexAttribPointer(1, 2, VertexAttribPointerType.Float, false, stride, 3 * sizeof(float));
+        GL.EnableVertexAttribArray(2);
+        GL.VertexAttribPointer(2, 1, VertexAttribPointerType.Float, false, stride, 5 * sizeof(float));
+        GL.BindVertexArray(0);
+        _skyCardSource = cards;
+        _skyCardRanges = ranges;
+        return true;
+    }
+
+    // The cloud layers, in order, each blended over the sky buffer (destination alpha kept at 1): on its
+    // card when it names one the sky's cards hold, else laid over the whole sky.
     private void DrawSkyClouds(SkySettings sky, Matrix4 view, Matrix4 projection)
     {
-        if (_skyCloudShader is null || sky.Clouds.Count == 0) return;
-        _skyCloudShader.Use();
-        _skyCloudShader.SetMatrix4("u_view", ref view);
-        _skyCloudShader.SetVector2("u_projScale", 1f / projection.M11, 1f / projection.M22);
-        _skyCloudShader.SetInt("u_cloud", 0);
-        _skyCloudShader.SetFloat("u_cloudHorizonFade", MathF.Sin(MathHelper.DegreesToRadians(Math.Clamp(sky.CloudHorizonFadeDegrees, 0.01f, 90f))));
+        if (sky.Clouds.Count == 0) return;
+        bool haveCards = _skyCardShader is not null && sky.CloudCards is { } cards && EnsureSkyCards(cards);
         GL.Enable(EnableCap.Blend);
         GL.BlendFuncSeparate(BlendingFactorSrc.SrcAlpha, BlendingFactorDest.OneMinusSrcAlpha, BlendingFactorSrc.Zero, BlendingFactorDest.One);
         GL.ActiveTexture(TextureUnit.Texture0);
+        GlShaderProgram? current = null;
         int n = Math.Min(sky.Clouds.Count, SkySettings.MaxCloudLayers);
         for (int i = 0; i < n; i++)
         {
             var layer = sky.Clouds[i];
             int tex = SkyTexture(sky, layer.TexturePath);
             if (tex == 0 || layer.Alpha <= 0f) continue;
-            GL.BindTexture(TextureTarget.Texture2D, tex);
-            _skyCloudShader.SetVector3("u_cloudColor", layer.Color.X, layer.Color.Y, layer.Color.Z);
-            _skyCloudShader.SetFloat("u_cloudAlpha", layer.Alpha);
-            _skyCloudShader.SetFloat("u_cloudScale", layer.Scale);
             // Wrapped to one repeat, so a long-running clock keeps its float precision.
             float u = layer.Speed.X * SkyTime, v = layer.Speed.Y * SkyTime;
-            _skyCloudShader.SetVector2("u_cloudOffset", u - MathF.Floor(u), v - MathF.Floor(v));
-            GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
+            u -= MathF.Floor(u); v -= MathF.Floor(v);
+            if (haveCards && layer.Card is int c && c >= 0 && c < _skyCardRanges.Length)
+            {
+                var (first, count) = _skyCardRanges[c];
+                if (count == 0) continue;
+                var s = _skyCardShader!;
+                if (current != s)
+                {
+                    s.Use();
+                    s.SetMatrix4("u_view", ref view);
+                    s.SetMatrix4("u_projection", ref projection);
+                    s.SetInt("u_cloud", 0);
+                    GL.BindVertexArray(_skyCardVao);
+                    current = s;
+                }
+                GL.BindTexture(TextureTarget.Texture2D, tex);
+                s.SetVector3("u_cloudColor", layer.Color.X, layer.Color.Y, layer.Color.Z);
+                s.SetFloat("u_cloudAlpha", layer.Alpha);
+                s.SetVector2("u_cloudOffset", u, v);
+                GL.DrawElements(PrimitiveType.Triangles, count, DrawElementsType.UnsignedInt, first * sizeof(int));
+            }
+            else
+            {
+                if (_skyCloudShader is not { } w) continue;
+                if (current != w)
+                {
+                    w.Use();
+                    w.SetMatrix4("u_view", ref view);
+                    w.SetVector2("u_projScale", 1f / projection.M11, 1f / projection.M22);
+                    w.SetInt("u_cloud", 0);
+                    w.SetFloat("u_cloudHorizonFade", MathF.Sin(MathHelper.DegreesToRadians(Math.Clamp(sky.CloudHorizonFadeDegrees, 0.01f, 90f))));
+                    GL.BindVertexArray(_ssaoFullscreenVao);
+                    current = w;
+                }
+                GL.BindTexture(TextureTarget.Texture2D, tex);
+                w.SetVector3("u_cloudColor", layer.Color.X, layer.Color.Y, layer.Color.Z);
+                w.SetFloat("u_cloudAlpha", layer.Alpha);
+                w.SetFloat("u_cloudScale", layer.Scale);
+                w.SetVector2("u_cloudOffset", u, v);
+                GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
+            }
         }
+        // DrawSky's composite draws with the fullscreen triangle next.
+        GL.BindVertexArray(_ssaoFullscreenVao);
         GL.Disable(EnableCap.Blend);
     }
 
@@ -4135,6 +4221,11 @@ public class GlRenderer : IDisposable
             // Viewport-sized sky buffer (created lazily by EnsureSkyFbo).
             if (_skyTex != -1) GL.DeleteTexture(_skyTex);
             if (_skyFbo != -1) GL.DeleteFramebuffer(_skyFbo);
+            // Cloud card buffers (created lazily by EnsureSkyCards).
+            _skyCardShader?.Dispose();
+            if (_skyCardVao != -1) GL.DeleteVertexArray(_skyCardVao);
+            if (_skyCardVbo != -1) GL.DeleteBuffer(_skyCardVbo);
+            if (_skyCardEbo != -1) GL.DeleteBuffer(_skyCardEbo);
 
             _disposed = true;
         }
@@ -4160,10 +4251,16 @@ public class GlRenderer : IDisposable
         _skyShader = null;
         _skyCompositeShader = null;
         _skyCloudShader = null;
+        _skyCardShader = null;
         _skyFbo = -1;
         _skyTex = -1;
         _skyFboSize = (0, 0);
         _skyTextures.Clear();
+        _skyCardVao = -1;
+        _skyCardVbo = -1;
+        _skyCardEbo = -1;
+        _skyCardSource = null;
+        _skyCardRanges = [];
         _shadowShader = null;
         _shadowFbo = -1;
         _shadowDepthTex = -1;

@@ -21,6 +21,11 @@ public sealed record SkySettings
     /// <summary>The weather's cloud layers (WTHR), drawn in order over the dome; at most
     /// <see cref="MaxCloudLayers"/>.</summary>
     public IReadOnlyList<SkyCloudLayer> Clouds { get; init; } = [];
+    /// <summary>The cards the game draws cloud layers on (<see cref="SkyCloudCards.FromNif"/> of
+    /// <see cref="SkyCloudCards.GamePath"/>). A layer with a <see cref="SkyCloudLayer.Card"/> this set
+    /// holds is drawn on that card, as the game draws it; any other layer is laid over the whole sky.
+    /// Null: every layer is laid over the whole sky.</summary>
+    public SkyCloudCards? CloudCards { get; init; }
     /// <summary>The sun (CLMT sun and glare textures). Null: no sun.</summary>
     public SkySun? Sun { get; init; }
     /// <summary>Masser, Secunda, ... drawn over the sun and under the clouds; at most <see cref="MaxMoons"/>.</summary>
@@ -28,10 +33,11 @@ public sealed record SkySettings
     /// <summary>The night sky's stars. Null: none.</summary>
     public SkyStars? Stars { get; init; }
 
-    /// <summary>Degrees above the horizon over which every cloud layer's alpha rises smoothly from 0, so
-    /// the clouds thin into the horizon haze with no edge. The vanilla <c>meshes\sky\clouds.nif</c> cloud
-    /// cards' vertex alpha is 0 at their low edges (the lowest about 4 degrees up) and their coverage
-    /// builds from about 10 degrees.</summary>
+    /// <summary>Degrees above the horizon over which a whole-sky cloud layer's alpha rises smoothly from
+    /// 0, so the clouds thin into the horizon haze with no edge. The vanilla <c>meshes\sky\clouds.nif</c>
+    /// cloud cards' vertex alpha is 0 at their low edges (the lowest about 4 degrees up) and their
+    /// coverage builds from about 10 degrees. Layers drawn on a card (<see cref="CloudCards"/>) take the
+    /// card's own vertex alpha instead.</summary>
     public float CloudHorizonFadeDegrees { get; init; } = 15f;
 
     /// <summary>The most cloud layers drawn (the engine's WTHR limit).</summary>
@@ -43,12 +49,18 @@ public sealed record SkySettings
 /// <summary>
 /// One WTHR cloud layer: its texture, multiplied by <see cref="Color"/> with the texture's alpha times
 /// <see cref="Alpha"/> as coverage, scrolled by <see cref="Speed"/> (texture repeats a second, u and v)
-/// times <see cref="GlRenderer.SkyTime"/>. The texture is a picture of the whole sky, as the game's are
-/// painted: laid on the dome stereographically with the zenith at its centre and the horizon at its
-/// rim (times <see cref="Scale"/>), fading out at the horizon.
+/// times <see cref="GlRenderer.SkyTime"/>. With a <see cref="Card"/> and <see cref="SkySettings.CloudCards"/>
+/// it is drawn on that card with the card's texture coordinates and vertex alpha, as the game draws it.
+/// Otherwise the texture is laid over the whole dome stereographically with the zenith at its centre and
+/// the horizon at its rim (times <see cref="Scale"/>), fading out at the horizon; stacked that way, a
+/// weather's many layers read as far heavier cloud than the game shows.
 /// </summary>
 public sealed record SkyCloudLayer(string TexturePath, Vector3 Color, float Alpha = 1f, Vector2 Speed = default)
 {
+    /// <summary>The layer's index in its WTHR (0..31), which names its card in
+    /// <see cref="SkySettings.CloudCards"/>. Null: laid over the whole sky.</summary>
+    public int? Card { get; init; }
+
     /// <summary>Texture spans from the zenith to the horizon, as a multiple of half the texture
     /// (1: the horizon on the texture's rim, as the game's cloud textures are painted).</summary>
     public float Scale { get; init; } = 1f;

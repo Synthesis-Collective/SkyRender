@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Cloud layers drawn on the game's cloud cards. `SkyCloudCards.FromNif(bytes)` reads the cards of
+  `meshes\sky\clouds.nif` (`SkyCloudCards.GamePath`); set them as `SkySettings.CloudCards` and give
+  each layer its WTHR index as `SkyCloudLayer.Card`. The game draws layer `i` on card `i`: most cards
+  cover only part of the sky, tile their texture and fade to nothing at their edges by vertex alpha
+  (the Fill layer's card is a band a few degrees high at the horizon). Laid over the whole sky as
+  before, a clear weather's 12 thin layers stacked into heavy, dark cloud (`SkyrimClear_A` looked
+  as overcast as `SkyrimCloudyTU`). A layer without a `Card`, or a sky without cards, is drawn over
+  the whole sky as before. The CellDemo loads the cards and passes each layer's index.
+
 ## 4.1.0
 
 ### Added

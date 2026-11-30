@@ -369,4 +369,48 @@ public class SkyTests
         }
         _out.WriteLine($"coverage at the top row: {previous:F3}");
     });
+
+    [Fact]
+    public void A_layer_on_its_card_covers_only_the_card_faded_by_its_vertex_alpha() => OnGlThread(rig =>
+    {
+        var r = rig.Renderer;
+        r.ImageSpace = null;
+        r.EnableToneMapping = false;
+        int white = rig.Texture([255, 255, 255, 255]);
+        var flat = new SkyGradient([new SkyGradientKey(0f, new Vector3(0f, 0f, 0f))]);
+        // Camera level, looking toward -Z. Card 0: a quad straight ahead, 100 out and +/-20 wide, its
+        // left edge at alpha 0 and its right at 1. Card 1: the same quad behind the camera.
+        static SkyCloudCard Quad(string name, float z) => new(name,
+        [
+            new(new Vector3(-20f, -20f, z), new Vector2(0f, 0f), 0f),
+            new(new Vector3(20f, -20f, z), new Vector2(1f, 0f), 1f),
+            new(new Vector3(20f, 20f, z), new Vector2(1f, 1f), 1f),
+            new(new Vector3(-20f, 20f, z), new Vector2(0f, 1f), 0f),
+        ], [0, 1, 2, 0, 2, 3]);
+        var cards = new SkyCloudCards([Quad("ahead", -100f), Quad("behind", 100f)]);
+        var layer = new SkyCloudLayer("white", Vector3.One) { Card = 0 };
+        r.Sky = new SkySettings { LoadTexture = p => white, Gradient = flat, CloudCards = cards, Clouds = [layer] };
+        var img = rig.Frame();
+        int c = Size / 2;
+        float Cov(int x, int y) => Px(img, x, y)[0] / 255f;
+        _out.WriteLine($"row {c}: " + string.Join(" ", Enumerable.Range(0, Size).Where(x => x % 4 == 0).Select(x => $"{Cov(x, c):F2}")));
+        Cov(1, 1).Should().Be(0f, "outside the card the sky is bare");
+        Cov(Size - 2, Size - 2).Should().Be(0f, "outside the card the sky is bare");
+        Cov(c, c).Should().BeApproximately(0.5f, 0.06f, "half-way across, the vertex alpha is a half");
+        // Across the card the coverage rises from its alpha-0 edge to its alpha-1 edge.
+        var inside = Enumerable.Range(0, Size).Select(x => Cov(x, c)).Where(v => v > 0f).ToList();
+        inside.Should().HaveCountGreaterThan(8, "the card spans part of the row");
+        inside.Should().BeInAscendingOrder("coverage follows the vertex alpha");
+        inside.Last().Should().BeGreaterThan(0.85f);
+
+        // The card behind the camera draws nothing.
+        r.Sky = r.Sky with { Clouds = [layer with { Card = 1 }] };
+        var behind = rig.Frame();
+        Enumerable.Range(0, Size).Should().OnlyContain(x => Px(behind, x, c)[0] == 0, "nothing of a card behind the viewer");
+
+        // A card the set does not hold: the layer is laid over the whole sky, as without cards.
+        r.Sky = r.Sky with { Clouds = [layer with { Card = 7 }] };
+        var whole = rig.Frame();
+        Px(whole, 1, Size - 2)[0].Should().BeGreaterThan(200, "the whole-sky layer covers the sky above the horizon");
+    });
 }

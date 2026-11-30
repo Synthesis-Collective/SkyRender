@@ -52,9 +52,19 @@ internal sealed class GlScene : IDisposable
                 if (load(p!) is null) log.LogMessage($"sky texture not found: {p}");
             log.LogMessage($"sky: {sky.Clouds.Count} cloud layer(s), sun {(sky.Sun is null ? "none" : "yes")}, " +
                 $"{sky.Moons.Count} moon(s), stars {sky.Stars?.Visibility ?? 0f:0.##}");
+            // The cards the game draws cloud layers on; without them each layer covers the whole sky.
+            SkyCloudCards? cards = sky.CloudCards;
+            if (cards is null && sky.Clouds.Count > 0)
+            {
+                cards = assets.ResolveAssetPath(SkyCloudCards.GamePath) is { } cardPath
+                    && NifFileLoader.TryReadBytes(cardPath, resolver) is { } cardBytes ? SkyCloudCards.FromNif(cardBytes) : null;
+                log.LogMessage(cards is null ? $"sky: {SkyCloudCards.GamePath} not loaded; cloud layers cover the whole sky"
+                    : $"sky: {cards.Cards.Count} cloud card(s) from {SkyCloudCards.GamePath}");
+            }
             foreach (var c in sky.Clouds)
-                log.LogMessage($"  cloud {c.TexturePath}: colour ({c.Color.X:0.##}, {c.Color.Y:0.##}, {c.Color.Z:0.##}), alpha {c.Alpha:0.##}, speed ({c.Speed.X:0.###}, {c.Speed.Y:0.###})");
-            renderer.Sky = sky with { LoadTexture = load };
+                log.LogMessage($"  cloud {c.TexturePath}: card {(c.Card is int i && cards is not null && i < cards.Cards.Count ? $"{i} {cards.Cards[i].Name}" : "none (whole sky)")}, " +
+                    $"colour ({c.Color.X:0.##}, {c.Color.Y:0.##}, {c.Color.Z:0.##}), alpha {c.Alpha:0.##}, speed ({c.Speed.X:0.###}, {c.Speed.Y:0.###})");
+            renderer.Sky = sky with { LoadTexture = load, CloudCards = cards };
         }
         else renderer.Sky = null;
         renderer.EnableShadows = scene.Data.SunShadows;
