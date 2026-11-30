@@ -95,6 +95,16 @@ public class CompressedDdsTests
             Assert.Equal(DdsReadStatus.Invalid, CompressedDds.Read(path, out _, out _, int.MaxValue));
         });
     }
+    [Fact]
+    public void ResidentKeyCarriesTheCompressedPolicy()
+    {
+        const string disk = @"C:\x\textures\a.dds";
+        Assert.Equal(disk, ResidentTextureCache.KeyFor(disk, null));
+        Assert.Equal(@"dds-authored-v2:4:C:\x\textures\a.dds", ResidentTextureCache.KeyFor(disk, 4));
+        Assert.NotEqual(ResidentTextureCache.KeyFor(disk, 4), ResidentTextureCache.KeyFor(disk, 16));
+        Assert.Null(ResidentTextureCache.KeyFor(null, 4));
+    }
+
     private static void AssertRead(byte[] bytes, DdsReadStatus expected) => WithFile(bytes, path => {
         Assert.Equal(expected, CompressedDds.Read(path, out var dds, out var reason));
         Assert.Null(dds); Assert.False(string.IsNullOrWhiteSpace(reason));

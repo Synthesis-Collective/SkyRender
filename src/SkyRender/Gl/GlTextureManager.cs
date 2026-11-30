@@ -165,7 +165,7 @@ public class GlTextureManager : IDisposable
         int? maximumFinalMipDimension = _previewCache.DdsMaximumFinalMipDimension;
         bool compressedMode = maximumFinalMipDimension.HasValue;
         string? diskPath = _resident != null || compressedMode ? _previewCache.ResolveAssetPath(relativeGamePath) : null;
-        string? residentKey = compressedMode && diskPath != null ? $"dds-authored-v2:{maximumFinalMipDimension}:" + diskPath : diskPath;
+        string? residentKey = ResidentTextureCache.KeyFor(diskPath, maximumFinalMipDimension);
         if (diskPath != null && _resident != null)
         {
             int residentHandle = _resident.TryGet(residentKey);

@@ -102,6 +102,23 @@ public sealed class ResidentTextureCache : IDisposable
     /// <summary>Render passes since the budget was last re-polled (re-polled every 16 passes).</summary>
     public int RendersSinceRepoll => _rendersSinceRepoll;
 
+    /// <summary>The key <see cref="GlTextureManager.LoadTexture"/> stores a texture under in this cache, for
+    /// <see cref="TryPeek"/> and <see cref="TryGet"/>. With the decoded policy
+    /// (<paramref name="maximumFinalMipDimension"/> null) it is the resolved disk path; with a compressed
+    /// policy the path carries the authored-mip format version and the limit, whichever route the
+    /// texture then took (uploaded compressed or decoded as a fallback). Null when
+    /// <paramref name="diskPath"/> is null.</summary>
+    public static string? KeyFor(string? diskPath, int? maximumFinalMipDimension) =>
+        diskPath is null ? null
+        : maximumFinalMipDimension is int limit ? FormattableString.Invariant($"dds-authored-v2:{limit}:{diskPath}")
+        : diskPath;
+
+    /// <summary><see cref="KeyFor(string?, int?)"/> under <paramref name="cache"/>'s
+    /// <see cref="AssetCache.DdsMaximumFinalMipDimension"/>: the key for a texture the manager loaded
+    /// through that cache.</summary>
+    public static string? KeyFor(AssetCache cache, string? diskPath) =>
+        KeyFor(diskPath, cache.DdsMaximumFinalMipDimension);
+
     /// <summary>The GL handle resident for <paramref name="diskPath"/>, without marking it used (unlike
     /// <see cref="TryGet"/>). False when the path isn't resident.</summary>
     public bool TryPeek(string? diskPath, out int handle)

@@ -34,6 +34,9 @@
   and `--hour` draw a weather's sky.
   Cloud layers fade smoothly to nothing at the horizon over `SkySettings.CloudHorizonFadeDegrees`
   (default 15), as the vanilla cloud cards' vertex alpha does.
+- `ResidentTextureCache.KeyFor(diskPath, maximumFinalMipDimension)` and `KeyFor(AssetCache, diskPath)`
+  return the key `GlTextureManager.LoadTexture` stores a texture under, so a host can `TryPeek` or
+  `TryGet` the entry under a compressed texture policy without restating the library's key format.
 
 ## 4.0.0
 
