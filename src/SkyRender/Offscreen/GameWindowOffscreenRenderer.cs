@@ -75,6 +75,12 @@ public sealed class GameWindowOffscreenRenderer : IOffscreenRenderer
     // textures upload to the GPU once instead of per render. Render-thread-only.
     private ResidentTextureCache? _residentTextures;
 
+    // GL_VENDOR / GL_RENDERER of the offscreen context, read once on the render
+    // thread. On a machine with two GPUs this is the only record of which one the
+    // driver gave the hidden window. Null until the context is current.
+    private string? _gpuVendor;
+    private string? _gpuRenderer;
+
     // Dedicated render thread + queue. The thread owns the GL context for
     // its lifetime so we never migrate context across threads.
     private readonly Thread _renderThread;
@@ -284,6 +290,21 @@ public sealed class GameWindowOffscreenRenderer : IOffscreenRenderer
             // Context is current on this thread now — safe to create the shared
             // texture cache (it queries VRAM + will own GL handles on this context).
             _residentTextures = new ResidentTextureCache(_logger, logGate: _logGate);
+
+            // Best-effort: a driver that returns nothing leaves the fields null.
+            try
+            {
+                _gpuVendor = GL.GetString(StringName.Vendor);
+                _gpuRenderer = GL.GetString(StringName.Renderer);
+                _logger?.LogMessage(
+                    $"OffscreenRenderer: GL context on '{_gpuRenderer}' ({_gpuVendor}), " +
+                    $"GL {GL.GetString(StringName.Version)}");
+            }
+            catch (Exception gpuEx)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[OffscreenRenderer] GPU name query failed (non-fatal): " + gpuEx.Message);
+            }
         }
         catch (Exception ex)
         {
@@ -491,7 +512,16 @@ public sealed class GameWindowOffscreenRenderer : IOffscreenRenderer
             long tReadbackDone = Stopwatch.GetTimestamp();
 
             if (request.TimingsOut is { } t)
+            {
                 t.ReadbackMs = MsBetween(tDrawDone, tReadbackDone);
+                t.GpuVendor = _gpuVendor;
+                t.GpuRenderer = _gpuRenderer;
+                if (_residentTextures is { } resident)
+                {
+                    t.TextureBudgetBytes = resident.BudgetBytes;
+                    t.TextureResidentBytes = resident.CurrentBytes;
+                }
+            }
 
             // The PNG/BGRA encode is pure CPU over this managed pixel buffer with
             // no GL or VM dependency, so the caller (DispatchEncode) offloads it to

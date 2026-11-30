@@ -7,7 +7,7 @@ namespace SkyRender.Offscreen;
 /// collect representative timings with verbose per-asset logging OFF (the
 /// verbose trace itself perturbs the measurement enough to invalidate it).
 ///
-/// <para>All values are CPU wall-clock milliseconds. Note that GL is
+/// <para>All <c>*Ms</c> values are CPU wall-clock milliseconds. Note that GL is
 /// asynchronous: <see cref="DrawMs"/> measures only the CPU time issuing the
 /// draw calls; the GPU's actual execution is folded into <see cref="ReadbackMs"/>,
 /// where glReadPixels blocks until the frame completes. For a coarse build-vs-
@@ -85,4 +85,25 @@ public sealed class RenderTimings
     /// <summary>Sum of all phases — the renderer's own view of total render
     /// cost, comparable to the host's RenderToPngAsync timing.</summary>
     public double TotalMs => SetupMs + BuildMs + InstallMs + DrawMs + ReadbackMs + EncodeMs;
+
+    // ----- Context of the render (not timings) -----
+
+    /// <summary>GL_VENDOR of the context that drew this render; null when the driver
+    /// did not report one.</summary>
+    public string? GpuVendor { get; set; }
+
+    /// <summary>GL_RENDERER of the context that drew this render: the GPU's name. On a
+    /// machine with two GPUs it tells which one the driver gave the renderer. Null when
+    /// the driver did not report one.</summary>
+    public string? GpuRenderer { get; set; }
+
+    /// <summary>The resident GL texture cache's byte budget when this render finished.
+    /// It follows free VRAM, so a low value next to a high <see cref="InstallMs"/> means
+    /// textures are being evicted and uploaded again. 0 when the render has no such cache.</summary>
+    public long TextureBudgetBytes { get; set; }
+
+    /// <summary>Bytes of GL textures resident in that cache when this render finished.
+    /// Above <see cref="TextureBudgetBytes"/> means this render alone needed more than
+    /// the budget.</summary>
+    public long TextureResidentBytes { get; set; }
 }
