@@ -12,6 +12,10 @@
   before, a clear weather's 12 thin layers stacked into heavy, dark cloud (`SkyrimClear_A` looked
   as overcast as `SkyrimCloudyTU`). A layer without a `Card`, or a sky without cards, is drawn over
   the whole sky as before. The CellDemo loads the cards and passes each layer's index.
+- `RenderTimings` records the context each offscreen render ran in: `GpuVendor` and `GpuRenderer`
+  (GL_VENDOR and GL_RENDERER, read once on the render thread and logged), so a slow render on a
+  machine with two GPUs shows which one the driver picked, and `TextureBudgetBytes` and
+  `TextureResidentBytes`, the resident texture cache's budget and use when the render finished.
 
 ## 4.1.0
 
