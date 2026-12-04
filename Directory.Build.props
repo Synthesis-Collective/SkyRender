@@ -3,9 +3,9 @@
        Version: Major = breaking, Minor = additive, Patch = bugfix. SkyRenderInfo.Version reads the
        assembly version at runtime, so it always matches what is set here. -->
   <PropertyGroup>
-    <Version>4.1.0</Version>
-    <AssemblyVersion>4.1.0.0</AssemblyVersion>
-    <FileVersion>4.1.0.0</FileVersion>
+    <Version>4.2.0</Version>
+    <AssemblyVersion>4.2.0.0</AssemblyVersion>
+    <FileVersion>4.2.0.0</FileVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
