@@ -156,9 +156,12 @@ public sealed record MeshOverride
     /// <c>_0.nif</c> / <c>_1.nif</c> pair. When false the engine loads exactly
     /// <see cref="MeshPath"/> and no sibling file is expected to exist (many
     /// pieces — hats, jewelry, some clothes — ship a single weight file with the
-    /// slider off). Hosts use this to decide whether a missing weight-pair
-    /// counterpart is a real defect. Default false: absent record knowledge,
-    /// nothing may be assumed about sibling files.</summary>
+    /// slider off). The renderer morphs the piece by NPC weight only when this is
+    /// true; when false it draws <see cref="MeshPath"/> as is, with its own
+    /// material, at every weight, as the game does. Hosts also use it to decide
+    /// whether a missing weight-pair counterpart is a real defect. Default false:
+    /// absent record knowledge, nothing may be assumed about sibling files, so a
+    /// host that leaves it unset gets no weight morph on its overrides.</summary>
     public bool HasWeightVariants { get; init; }
 }
 

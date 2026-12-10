@@ -126,7 +126,7 @@ public class NifMeshBuilder
 
         /// <summary>
         /// Bind-pose vertex positions from the weight-1 companion NIF (<c>_1.nif</c>),
-        /// snapshotted verbatim before <c>BlendWeightMorph</c> blends them into
+        /// snapshotted verbatim before <c>WeightPairMorph</c> blends them into
         /// <see cref="BindPosePositions"/>. Same purpose as <see cref="Weight0BindPosePositions"/>:
         /// gives the character tier's shape deformer the un-blended _1
         /// endpoint to lerp against. Null when no _0/_1 pair was loaded.
@@ -224,6 +224,17 @@ public class NifMeshBuilder
         /// because it is stamped after construction in BuildAllShapes.
         /// </summary>
         public int ShapeOrdinal { get; set; } = -1;
+
+        /// <summary>
+        /// Where this shape sits in the NIF's scene graph: its index among the root node's
+        /// children (<c>"2"</c>), or for a shape under a child node, the index at each level
+        /// joined by <c>/</c> (<c>"1/0"</c>). Null when the shape is not reachable from the root
+        /// node. This is the key the game pairs a <c>_0.nif</c> shape with its <c>_1.nif</c>
+        /// counterpart by for the weight morph: measured in game, pairing follows root-child
+        /// position and ignores both shape names and block order (see <c>WeightPairMorph</c>).
+        /// Mutable because it is stamped after construction in BuildAllShapes.
+        /// </summary>
+        public string? SceneChildPath { get; set; }
 
         /// <summary>
         /// True if this shape's NiAlphaProperty has the alpha test flag set (bit 9).
@@ -828,7 +839,7 @@ public class NifMeshBuilder
         if (cacheable && results.Count > 0)
         {
             // Store a deep-cloned snapshot so future in-place mutations of the
-            // returned list (BlendWeightMorph) don't corrupt subsequent hits.
+            // returned list (WeightPairMorph) don't corrupt subsequent hits.
             var snapshot = CloneBuiltMeshList(results);
             long snapshotBytes = EstimateMeshListBytes(snapshot);
             lock (_cacheLock)
@@ -1191,7 +1202,7 @@ public class NifMeshBuilder
 
     /// <summary>
     /// Shallow-clones shared read-only data (Indices, TexturePaths, Skinning,
-    /// shader flags) and deep-clones the vertex arrays that BlendWeightMorph
+    /// shader flags) and deep-clones the vertex arrays that WeightPairMorph
     /// mutates in place.
     /// </summary>
     private static BuiltMesh CloneBuiltMesh(BuiltMesh b) => new()
@@ -1219,6 +1230,7 @@ public class NifMeshBuilder
         DismemberPartitions = b.DismemberPartitions,
         TrianglePartitionSlots = b.TrianglePartitionSlots,
         ShapeOrdinal = b.ShapeOrdinal,
+        SceneChildPath = b.SceneChildPath,
         HasAlphaTest = b.HasAlphaTest,
         HasAlphaBlend = b.HasAlphaBlend,
         AlphaFlagsRaw = b.AlphaFlagsRaw,
@@ -1263,6 +1275,125 @@ public class NifMeshBuilder
         BillboardMode = b.BillboardMode,
         BillboardFrame = b.BillboardFrame,
         SkinTintAlpha = b.SkinTintAlpha,
+    };
+
+    /// <summary>
+    /// Maps each block reachable from the root node to its <see cref="BuiltMesh.SceneChildPath"/>:
+    /// the child index at each level below the root, joined by <c>/</c>. Walks the child lists in
+    /// their stored order, so the result follows scene order, not block order. A block listed under
+    /// two parents keeps the first path found (depth-first, root first).
+    /// </summary>
+    internal static Dictionary<int, string> ComputeSceneChildPaths(NifFile nif)
+    {
+        var paths = new Dictionary<int, string>();
+        NiNode? root = null;
+        try { root = nif.GetRootNode(); } catch { }
+        if (root == null) return paths;
+        int rootId = NifAccess.BlockId(nif, root);
+        if (rootId >= 0) paths[rootId] = "";
+
+        void Walk(NiNode node, string prefix)
+        {
+            if (node.Children == null) return;
+            int slot = 0;
+            foreach (int childId in node.Children.Indices)
+            {
+                int index = slot++;
+                if (childId < 0 || paths.ContainsKey(childId)) continue;
+                string path = prefix.Length == 0 ? index.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : prefix + "/" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                paths[childId] = path;
+                INiObject? child = null;
+                try { child = nif.GetBlock(childId); } catch { }
+                if (child is NiNode childNode) Walk(childNode, path);
+            }
+        }
+
+        Walk(root, "");
+        if (rootId >= 0) paths.Remove(rootId);
+        return paths;
+    }
+
+    /// <summary>
+    /// A new mesh with <paramref name="geometry"/>'s vertex data, skinning, partitions and identity
+    /// (name, ordinal, scene path) and <paramref name="material"/>'s shader, alpha, texture and
+    /// effect settings. The weight morph uses it to draw a <c>_1</c> shape's blended geometry with
+    /// its <c>_0</c> partner's material, as the game does below weight 100. Arrays are shared, not
+    /// copied.
+    /// </summary>
+    public static BuiltMesh WithMaterialFrom(BuiltMesh geometry, BuiltMesh material) => new()
+    {
+        // Geometry and identity: the _1 shape.
+        Positions = geometry.Positions,
+        Normals = geometry.Normals,
+        Indices = geometry.Indices,
+        TextureCoordinates = geometry.TextureCoordinates,
+        Tangents = geometry.Tangents,
+        Bitangents = geometry.Bitangents,
+        ShapeName = geometry.ShapeName,
+        BindPosePositions = geometry.BindPosePositions,
+        BindPoseNormals = geometry.BindPoseNormals,
+        Weight0BindPosePositions = geometry.Weight0BindPosePositions,
+        Weight1BindPosePositions = geometry.Weight1BindPosePositions,
+        Skinning = geometry.Skinning,
+        UnresolvedSkinBones = geometry.UnresolvedSkinBones,
+        BonesAbsentFromSkeleton = geometry.BonesAbsentFromSkeleton,
+        PhysicsXmlPaths = geometry.PhysicsXmlPaths,
+        IsPrimaryHeadShape = geometry.IsPrimaryHeadShape,
+        DismemberPartitions = geometry.DismemberPartitions,
+        TrianglePartitionSlots = geometry.TrianglePartitionSlots,
+        ShapeOrdinal = geometry.ShapeOrdinal,
+        SceneChildPath = geometry.SceneChildPath,
+        HasVertexColors = geometry.HasVertexColors,
+        VertexColors = geometry.VertexColors,
+        BillboardMode = geometry.BillboardMode,
+        BillboardFrame = geometry.BillboardFrame,
+
+        // Material: the _0 shape.
+        TexturePaths = material.TexturePaths,
+        IsModelSpaceNormals = material.IsModelSpaceNormals,
+        IsHairTintShader = material.IsHairTintShader,
+        HairTintColor = material.HairTintColor,
+        HasAlphaTest = material.HasAlphaTest,
+        HasAlphaBlend = material.HasAlphaBlend,
+        AlphaFlagsRaw = material.AlphaFlagsRaw,
+        ZBufferWrite = material.ZBufferWrite,
+        IsDecal = material.IsDecal,
+        MaterialAlpha = material.MaterialAlpha,
+        AlphaThreshold = material.AlphaThreshold,
+        SrcBlendIndex = material.SrcBlendIndex,
+        DstBlendIndex = material.DstBlendIndex,
+        IsDoubleSided = material.IsDoubleSided,
+        HasGreyscaleToPaletteFlag = material.HasGreyscaleToPaletteFlag,
+        Glossiness = material.Glossiness,
+        SpecularStrength = material.SpecularStrength,
+        SpecularColor = material.SpecularColor,
+        SubsurfaceRolloff = material.SubsurfaceRolloff,
+        GreyscaleToPaletteScale = material.GreyscaleToPaletteScale,
+        RimlightPower = material.RimlightPower,
+        EmissiveColor = material.EmissiveColor,
+        EmissiveMultiple = material.EmissiveMultiple,
+        UvScale = material.UvScale,
+        UvOffset = material.UvOffset,
+        EnvironmentMapScale = material.EnvironmentMapScale,
+        EyeCubemapScale = material.EyeCubemapScale,
+        ShaderFlags1 = material.ShaderFlags1,
+        ShaderFlags2 = material.ShaderFlags2,
+        ShaderType = material.ShaderType,
+        HasEffectShader = material.HasEffectShader,
+        EffectBaseColor = material.EffectBaseColor,
+        EffectBaseColorScale = material.EffectBaseColorScale,
+        EffectBaseColorAlpha = material.EffectBaseColorAlpha,
+        EffectShaderFlags1 = material.EffectShaderFlags1,
+        EffectShaderFlags2 = material.EffectShaderFlags2,
+        EffectGreyscaleTexture = material.EffectGreyscaleTexture,
+        EffectFalloff = material.EffectFalloff,
+        EffectSoftFalloffDepth = material.EffectSoftFalloffDepth,
+        EffectLightingInfluence = material.EffectLightingInfluence,
+        EffectUvScale = material.EffectUvScale,
+        EffectUvOffset = material.EffectUvOffset,
+        EffectTextureClampMode = material.EffectTextureClampMode,
+        SkinTintAlpha = material.SkinTintAlpha,
     };
 
     /// <summary>
@@ -1336,6 +1467,8 @@ public class NifMeshBuilder
             }
         }
 
+        var sceneChildPaths = ComputeSceneChildPaths(nif);
+
         for (int si = 0; si < shapes.Count; si++)
         {
             // Per-shape build (parse + CPU skinning) is the heavy unit for a
@@ -1349,6 +1482,9 @@ public class NifMeshBuilder
             if (built != null)
             {
                 built.ShapeOrdinal = si;
+                int blockId = NifAccess.BlockId(nif, shape);
+                if (blockId >= 0 && sceneChildPaths.TryGetValue(blockId, out var childPath))
+                    built.SceneChildPath = childPath;
                 results.Add(built);
             }
         }

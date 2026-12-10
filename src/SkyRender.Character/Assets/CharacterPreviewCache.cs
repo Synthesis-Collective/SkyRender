@@ -282,16 +282,19 @@ public class CharacterPreviewCache
         // parse cache key matches the render's later BuildFromFile.
         var meshes = Assets.MeshBuilder.BuildFromFile(diskPath, skeletonNif, skelDiskPath, bipedBodyPart: null, ct: ct);
 
-        string? weight0 = TryGetWeightZeroPath(ov.MeshPath);
+        // The weight morph draws _0's material below weight 100, so its textures are
+        // warmed too. Slider off: the render draws the named NIF only (no _0).
+        List<NifMeshBuilder.BuiltMesh>? meshes0 = null;
+        string? weight0 = ov.HasWeightVariants ? TryGetWeightZeroPath(ov.MeshPath) : null;
         if (weight0 != null)
         {
             string? d0 = _assetResolver.ResolveAssetPath(weight0);
-            if (d0 != null) Assets.MeshBuilder.BuildFromFile(d0, skeletonNif, skelDiskPath, bipedBodyPart: null, ct: ct);
+            if (d0 != null) meshes0 = Assets.MeshBuilder.BuildFromFile(d0, skeletonNif, skelDiskPath, bipedBodyPart: null, ct: ct);
         }
 
         // Effective textures mirror ApplyOneMeshOverride: ov.Textures override the
         // NIF's embedded set on ALL slots (not gated on shader type like base TXST).
-        foreach (var built in meshes)
+        foreach (var built in meshes0 == null ? meshes : meshes.Concat(meshes0))
         {
             ct.ThrowIfCancellationRequested();
             Dictionary<int, string> effective;
@@ -383,13 +386,15 @@ public class CharacterPreviewCache
 
         // Non-head parts ship a _0 weight companion that LoadAllMeshParts also
         // parses (for the weight morph); warm it too so that parse is a cache hit.
+        // Below weight 100 the morph draws _0's material, so its textures warm too.
+        List<NifMeshBuilder.BuiltMesh>? meshes0 = null;
         if (bodyPart != "Head")
         {
             string? weight0 = TryGetWeightZeroPath(gamePath);
             if (weight0 != null)
             {
                 string? d0 = _assetResolver.ResolveAssetPath(weight0);
-                if (d0 != null) Assets.MeshBuilder.BuildFromFile(d0, skeletonNif, skelDiskPath, bodyPart, ct);
+                if (d0 != null) meshes0 = Assets.MeshBuilder.BuildFromFile(d0, skeletonNif, skelDiskPath, bodyPart, ct);
             }
         }
 
@@ -398,7 +403,7 @@ public class CharacterPreviewCache
         Dictionary<int, string>? txst = null;
         if (bodyPart != "Head") paths.TxstTextures.TryGetValue(bodyPart, out txst);
 
-        foreach (var built in meshes)
+        foreach (var built in meshes0 == null ? meshes : meshes.Concat(meshes0))
         {
             ct.ThrowIfCancellationRequested();
             PrewarmShapeTextures(built, txst);

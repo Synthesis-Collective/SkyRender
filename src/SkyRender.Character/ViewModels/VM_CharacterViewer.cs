@@ -73,7 +73,7 @@ public partial class VM_CharacterViewer : ViewerVm
     /// has been applied), and the per-mesh
     /// <see cref="NifMeshBuilder.BuiltMesh.Weight0BindPosePositions"/> /
     /// <see cref="NifMeshBuilder.BuiltMesh.Weight1BindPosePositions"/> snapshots
-    /// taken before <c>BlendWeightMorph</c> let <see cref="ApplyShapeDeformer"/> redo the
+    /// taken before <c>WeightPairMorph</c> let <see cref="ApplyShapeDeformer"/> redo the
     /// engine-equivalent _0/_1 lerp at any NpcWeight on demand.</summary>
     private readonly Dictionary<string, NifMeshBuilder.BuiltMesh> _cachedBodyMeshes = new();
 
@@ -4037,20 +4037,25 @@ public partial class VM_CharacterViewer : ViewerVm
                 source.ResolvedDiskPath + "' -> " + built.Count + " renderable shape(s): " +
                 string.Join(", ", built.Select(m => "[" + m.ShapeOrdinal + "]'" + m.ShapeName + "'")));
 
-        // Weight morph: the override NIF is the _1 (weight-100) variant. Its bones
-        // and vertices are authored to fit a weight-100 body, so on a body morphed
-        // to NpcWeight < 100 it would float (the auxiliary mesh sat low/forward at
-        // weight 75). Blend in the _0 companion at t = NpcWeight/100 so the
-        // override tracks the same weight morph the base body gets in
-        // LoadAllMeshParts.
-        string? weight0Path = TryGetWeightZeroPath(ov.MeshPath);
-        if (weight0Path != null)
+        // Weight morph: with the ARMA's weight slider on, the override NIF is the _1
+        // (weight-100) variant and the engine blends it with the _0 beside it by
+        // NpcWeight; WeightPairMorph pairs shapes by root-child slot and takes the _0
+        // material below weight 100, as measured in game. With the slider off the
+        // engine draws the named NIF as is, with its own material, at every weight.
+        string? weight0Path = ov.HasWeightVariants ? TryGetWeightZeroPath(ov.MeshPath) : null;
+        if (!ov.HasWeightVariants)
+        {
+            LogVerbose("CharacterViewer: ApplyMeshOverrides '" + ov.Key +
+                "' weight slider off — drawing " + System.IO.Path.GetFileName(ov.MeshPath) + " as is");
+        }
+        else if (weight0Path != null)
         {
             var weight0Source = _assetResolver.ResolveAssetSource(weight0Path);
             if (weight0Source.ResolvedDiskPath != null)
             {
                 var built0 = _meshBuilder.BuildFromFile(weight0Source.ResolvedDiskPath, skeletonNif, skelDiskPath, bipedBodyPart: null);
-                BlendWeightMorph(built0, built, NpcWeight / 100f, ov.Key);
+                built = WeightPairMorph.Apply(built0, built, NpcWeight, snapshotEndpoints: false,
+                    VerboseActive ? line => LogVerbose("CharacterViewer: [WeightMorph] '" + ov.Key + "' " + line) : null);
             }
             else
             {
@@ -5247,7 +5252,7 @@ public partial class VM_CharacterViewer : ViewerVm
                 //
                 // Unlike the prior implementation we ALWAYS load _0 (even when the NPC's
                 // record weight is 100) and snapshot BOTH _0 and _1 bind-pose verts onto
-                // each BuiltMesh BEFORE BlendWeightMorph runs (which would mutate _1's
+                // each BuiltMesh BEFORE WeightPairMorph runs (which would mutate _1's
                 // BindPosePositions in place). ApplyShapeDeformer then redoes the _0/_1 lerp
                 // from those snapshots at the current NpcWeight on every call, so
                 // changing weight through it produces the engine-equivalent base
@@ -5267,60 +5272,14 @@ public partial class VM_CharacterViewer : ViewerVm
                             ct.ThrowIfCancellationRequested();
                             var meshes0 = _meshBuilder.BuildFromFile(weight0Source.ResolvedDiskPath, skeletonNif, skelDiskPath, bodyPart, ct, LoadSkeleton);
 
-                            // Snapshot endpoints onto each m1 BEFORE the in-place blend.
-                            // After this loop completes, m1.Weight0BindPosePositions ==
-                            // _0.nif bind pose, m1.Weight1BindPosePositions == _1.nif bind
-                            // pose. BlendWeightMorph then proceeds as before, mutating
-                            // m1.BindPosePositions into the load-time blend (unchanged
-                            // behavior — preserves head/body neck alignment for any code
-                            // path that uses BindPosePositions directly).
-                            foreach (var m1 in meshes)
-                            {
-                                var m0 = meshes0.FirstOrDefault(m => m.ShapeName == m1.ShapeName);
-                                if (m0?.BindPosePositions == null || m1.BindPosePositions == null)
-                                {
-                                    LogVerbose("CharacterViewer: [WeightSnapshot] '" + bodyPart + "' shape '"
-                                        + m1.ShapeName + "' skipped (m0.BindPose null="
-                                        + (m0?.BindPosePositions == null) + ", m1.BindPose null="
-                                        + (m1.BindPosePositions == null) + ")");
-                                    continue;
-                                }
-                                if (m0.BindPosePositions.Length != m1.BindPosePositions.Length)
-                                {
-                                    LogVerbose("CharacterViewer: [WeightSnapshot] '" + bodyPart + "' shape '"
-                                        + m1.ShapeName + "' skipped (vert count mismatch: m0="
-                                        + m0.BindPosePositions.Length + ", m1=" + m1.BindPosePositions.Length + ")");
-                                    continue;
-                                }
-                                m1.Weight0BindPosePositions = (System.Numerics.Vector3[])m0.BindPosePositions.Clone();
-                                m1.Weight1BindPosePositions = (System.Numerics.Vector3[])m1.BindPosePositions.Clone();
-                                // Cheap divergence sniff so we can confirm the snapshots
-                                // contain different data when the NIF actually has a _0/_1
-                                // pair.
-                                var w0p = m0.BindPosePositions;
-                                var w1p = m1.BindPosePositions;
-                                int n = w0p.Length;
-                                float maxDelta = 0f;
-                                if (n > 0)
-                                {
-                                    int step = System.Math.Max(1, n / 64);
-                                    for (int i = 0; i < n; i += step)
-                                    {
-                                        float dx = w1p[i].X - w0p[i].X;
-                                        float dy = w1p[i].Y - w0p[i].Y;
-                                        float dz = w1p[i].Z - w0p[i].Z;
-                                        float d2 = dx * dx + dy * dy + dz * dz;
-                                        if (d2 > maxDelta) maxDelta = d2;
-                                    }
-                                    maxDelta = (float)System.Math.Sqrt(maxDelta);
-                                }
-                                LogVerbose("CharacterViewer: [WeightSnapshot] '" + bodyPart + "' shape '"
-                                    + m1.ShapeName + "' snapshotted "
-                                    + n + " verts, sampled max |_1 - _0| = " + maxDelta.ToString("F4"));
-                            }
-
-                            float t = NpcWeight / 100f;
-                            BlendWeightMorph(meshes0, meshes, t, bodyPart);
+                            // Pair by root-child slot, blend positions at NpcWeight, take
+                            // the _0 material below weight 100 (WeightPairMorph has the
+                            // measured rules). Snapshots of both unblended bind poses ride
+                            // on each blended shape so ApplyShapeDeformer can redo the
+                            // blend when the weight changes without a reload.
+                            meshes = WeightPairMorph.Apply(meshes0, meshes, NpcWeight,
+                                snapshotEndpoints: true,
+                                VerboseActive ? line => LogVerbose("CharacterViewer: [WeightMorph] '" + bodyPart + "' " + line) : null);
                         }
                         else
                         {
@@ -5374,7 +5333,7 @@ public partial class VM_CharacterViewer : ViewerVm
     /// nothing); recalculate normals against the deformed positions; re-apply skinning.</para>
     ///
     /// <para>Shapes with no cached <c>_0</c>/<c>_1</c> pair (FaceGen head, hair, or any shape
-    /// whose <c>_0</c> didn't pair by name + vertex count) source directly from
+    /// whose <c>_0</c> didn't pair by root-child slot + vertex count) source directly from
     /// <c>BindPosePositions</c>, which carries the load-time blend matching the weight the
     /// NPC was loaded at — that is what keeps the head/body neck seam aligned.</para>
     /// </summary>
@@ -5508,65 +5467,6 @@ public partial class VM_CharacterViewer : ViewerVm
         if (gamePath.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             return gamePath.Substring(0, gamePath.Length - suffix.Length) + "_0.nif";
         return null;
-    }
-
-    // Linearly interpolates weight-0 geometry into the weight-1 meshes by factor t,
-    // where t = NpcWeight / 100 (t=0 → all weight-0, t=1 → all weight-1). Matches the
-    // game engine's body-weight morph. Operates in-place on meshes1 arrays.
-    // Shape matching is by ShapeName; mismatched shapes or vertex counts are skipped.
-    private void BlendWeightMorph(List<NifMeshBuilder.BuiltMesh> meshes0,
-        List<NifMeshBuilder.BuiltMesh> meshes1, float t, string bodyPart)
-    {
-        foreach (var m1 in meshes1)
-        {
-            var m0 = meshes0.FirstOrDefault(m => m.ShapeName == m1.ShapeName);
-            if (m0 == null)
-            {
-                LogVerbose("CharacterViewer: [WeightMorph] '" + bodyPart + "' shape '" +
-                    m1.ShapeName + "' has no match in weight-0 NIF — skipping");
-                continue;
-            }
-            if (m0.Positions.Length != m1.Positions.Length)
-            {
-                LogVerbose("CharacterViewer: [WeightMorph] '" + bodyPart + "' shape '" +
-                    m1.ShapeName + "' vertex count mismatch (_0=" + m0.Positions.Length +
-                    ", _1=" + m1.Positions.Length + ") — skipping");
-                continue;
-            }
-
-            int n = m1.Positions.Length;
-            for (int i = 0; i < n; i++)
-                m1.Positions[i] = Vector3.Lerp(m0.Positions[i], m1.Positions[i], t);
-
-            BlendAndRenormalize(m0.Normals, m1.Normals, t, n);
-            BlendAndRenormalize(m0.Tangents, m1.Tangents, t, n);
-            BlendAndRenormalize(m0.Bitangents, m1.Bitangents, t, n);
-
-            if (m0.BindPosePositions != null && m1.BindPosePositions != null &&
-                m0.BindPosePositions.Length == n && m1.BindPosePositions.Length == n)
-            {
-                for (int i = 0; i < n; i++)
-                    m1.BindPosePositions[i] = Vector3.Lerp(m0.BindPosePositions[i], m1.BindPosePositions[i], t);
-            }
-            if (m0.BindPoseNormals != null && m1.BindPoseNormals != null &&
-                m0.BindPoseNormals.Length == n && m1.BindPoseNormals.Length == n)
-            {
-                BlendAndRenormalize(m0.BindPoseNormals, m1.BindPoseNormals, t, n);
-            }
-
-            LogVerbose("CharacterViewer: [WeightMorph] '" + bodyPart + "' shape '" +
-                m1.ShapeName + "' blended " + n + " verts at t=" + t.ToString("F2"));
-        }
-    }
-
-    private static void BlendAndRenormalize(Vector3[] src0, Vector3[] src1, float t, int n)
-    {
-        for (int i = 0; i < n; i++)
-        {
-            var v = Vector3.Lerp(src0[i], src1[i], t);
-            float len = v.Length();
-            src1[i] = len > 1e-6f ? v / len : src1[i];
-        }
     }
 
     /// <summary>

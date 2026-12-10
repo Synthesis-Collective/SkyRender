@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The armor weight morph follows the rules measured in game (Skyrim SE 1.7.104). `_0` / `_1` shapes
+  now pair by position among the NIF root node's children, not by name: vanilla clothes name them
+  `Clothes:1` / `Clothes:0`, so the outfit was skipped and drawn at weight 100 on a light NPC
+  (a gap at the neck). Positions blend linearly by weight; below weight 100 a shape takes its `_0`
+  partner's material (shader, alpha, textures), at 100 its own. Each built shape carries its
+  root-child path as `NifMeshBuilder.BuiltMesh.SceneChildPath`; the morph is `WeightPairMorph.Apply`.
+  A pair whose vertex counts differ, or a shape with no partner, is drawn unblended with the `_1`
+  material and logged (not measured in game).
+
+### Changed
+
+- A `MeshOverride` with `HasWeightVariants` false (the ARMA's weight slider off) is drawn as its
+  `_1.nif` at every weight, with no `_0` blend, as the game does. A host that leaves the flag unset
+  gets no weight morph on its overrides.
+
 ## 4.2.0
 
 ### Added
